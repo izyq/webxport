@@ -1,0 +1,202 @@
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { apiRequest, formatTime, messageOf } from '../api'
+import { EmptyState, Field, Modal, Notice, PageHeader, Spinner, StatusChip } from '../components/ui'
+import type { Environment, ToolSummary } from '../types'
+
+export function ToolsPage(): React.JSX.Element {
+  const navigate = useNavigate()
+  const [tools, setTools] = useState<ToolSummary[] | null>(null)
+  const [environments, setEnvironments] = useState<Environment[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [name, setName] = useState('')
+  const [description, setDescription] = useState('')
+  const [environmentId, setEnvironmentId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [modalError, setModalError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const load = async (): Promise<void> => {
+      try {
+        const [toolsResponse, envResponse] = await Promise.all([
+          apiRequest<{ tools: ToolSummary[] }>('/api/tools', 'GET', undefined),
+          apiRequest<{ environments: Environment[] }>('/api/environments', 'GET', undefined),
+        ])
+        setTools(toolsResponse.tools)
+        setEnvironments(envResponse.environments)
+        if (envResponse.environments.length === 1 && envResponse.environments[0] !== undefined) {
+          setEnvironmentId(envResponse.environments[0].id)
+        }
+      } catch (loadError) {
+        setError(messageOf(loadError))
+      }
+    }
+    void load()
+  }, [])
+
+  const create = async (): Promise<void> => {
+    setBusy(true)
+    setModalError(null)
+    try {
+      const response = await apiRequest<{ tool: { tool: { id: string } } }>(
+        '/api/tools',
+        'POST',
+        { name, description, environmentId },
+      )
+      setCreating(false)
+      navigate(`/tools/${response.tool.tool.id}`)
+    } catch (createError) {
+      setModalError(messageOf(createError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (tool: ToolSummary): Promise<void> => {
+    if (!window.confirm(`删除工具「${tool.name}」？已发布的版本和运行记录会一并删除。`)) return
+    try {
+      await apiRequest(`/api/tools/${tool.id}`, 'DELETE', undefined)
+      setTools((current) =>
+        current === null ? null : current.filter((item) => item.id !== tool.id),
+      )
+    } catch (removeError) {
+      setError(messageOf(removeError))
+    }
+  }
+
+  return (
+    <div className="page">
+      <PageHeader
+        title="工具"
+        subtitle="每个工具是一段可版本化的多步接口流程，通过 MCP 暴露给 AI 调用。"
+        actions={
+          <button className="btn btn-primary" type="button" onClick={() => setCreating(true)}>
+            新建工具
+          </button>
+        }
+      />
+      {error === null ? null : <Notice kind="error">{error}</Notice>}
+      {tools === null ? (
+        <Spinner />
+      ) : tools.length === 0 ? (
+        <div className="panel">
+          <EmptyState title="还没有工具">
+            从一次录制生成工具，是这里最常见的起点；也可以先建一个空白工具手动配置。
+          </EmptyState>
+        </div>
+      ) : (
+        <div className="panel table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>名称</th>
+                <th>标识</th>
+                <th>环境</th>
+                <th>状态</th>
+                <th>版本</th>
+                <th>更新时间</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {tools.map((tool) => (
+                <tr
+                  key={tool.id}
+                  className="clickable"
+                  onClick={() => navigate(`/tools/${tool.id}`)}
+                >
+                  <td>
+                    <strong>{tool.name}</strong>
+                    {tool.description === '' ? null : (
+                      <div className="small muted" style={{ maxWidth: 460 }}>
+                        {tool.description}
+                      </div>
+                    )}
+                  </td>
+                  <td className="mono">{tool.slug}</td>
+                  <td className="small">{tool.environmentName}</td>
+                  <td>
+                    <StatusChip status={tool.status} />
+                  </td>
+                  <td className="small muted">
+                    {tool.currentVersionId === null ? '未发布' : '已发布'}
+                  </td>
+                  <td className="small muted">{formatTime(tool.updatedAt)}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      type="button"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        void remove(tool)
+                      }}
+                    >
+                      删除
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {creating ? (
+        <Modal
+          title="新建工具"
+          onClose={() => setCreating(false)}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={() => setCreating(false)}>
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={busy || name.trim() === '' || environmentId === ''}
+                onClick={() => void create()}
+              >
+                {busy ? '创建中…' : '创建'}
+              </button>
+            </>
+          }
+        >
+          {modalError === null ? null : <Notice kind="error">{modalError}</Notice>}
+          <Field label="名称" hint="例如：按状态导出订单">
+            <input
+              className="input"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              autoFocus
+            />
+          </Field>
+          <Field label="描述" hint="这段描述会直接展示给 AI，写清楚工具做什么、返回什么。">
+            <textarea
+              className="textarea"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </Field>
+          <Field label="环境">
+            <select
+              className="select"
+              value={environmentId}
+              onChange={(event) => setEnvironmentId(event.target.value)}
+            >
+              <option value="">选择环境</option>
+              {environments.map((environment) => (
+                <option key={environment.id} value={environment.id}>
+                  {environment.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          {environments.length === 0 ? (
+            <Notice kind="warn">还没有环境，先去「环境」页创建一个。</Notice>
+          ) : null}
+        </Modal>
+      ) : null}
+    </div>
+  )
+}

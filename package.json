@@ -1,0 +1,30 @@
+{
+  "name": "webxport",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.3.0",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @webxport/server --filter @webxport/web dev",
+    "dev:recorder": "pnpm --filter @webxport/recorder dev",
+    "build": "pnpm build:web && pnpm build:recorder",
+    "build:web": "pnpm --filter @webxport/web build",
+    "build:recorder": "pnpm --filter @webxport/recorder build",
+    "start": "pnpm --filter @webxport/server start",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @webxport/core test && pnpm --filter @webxport/server test",
+    "test:capture": "pnpm --filter @webxport/recorder test:capture"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.9",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "electron",
+      "esbuild"
+    ]
+  }
+}

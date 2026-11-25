@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' file:"
+    />
+    <title>webxport 浏览器</title>
+    <style>
+      :root {
+        --ink: #11150f;
+        --ink-soft: #232a23;
+        --line: #2a312a;
+        --paper: #fbfcf8;
+        --muted: #8d968a;
+        --text: #e8ebe5;
+        --record: #e2482e;
+        --action: #87a3ff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: var(--ink);
+        color: var(--text);
+        font-family: "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+        user-select: none;
+      }
+      .chrome {
+        height: 88px;
+        background: var(--ink);
+        border-bottom: 1px solid var(--line);
+      }
+      .tabstrip {
+        height: 34px;
+        display: flex;
+        align-items: flex-end;
+        gap: 2px;
+        padding: 4px 8px 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+      }
+      .tab {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        height: 29px;
+        min-width: 120px;
+        max-width: 240px;
+        padding: 0 8px;
+        border: 1px solid transparent;
+        border-bottom: none;
+        border-radius: 6px 6px 0 0;
+        color: #b8c0b4;
+        font-size: 11px;
+        cursor: default;
+      }
+      .tab:hover {
+        background: #1a201a;
+      }
+      .tab.active {
+        background: var(--ink-soft);
+        border-color: var(--line);
+        color: var(--text);
+      }
+      .tab-title {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tab-close {
+        width: 16px;
+        height: 16px;
+        border: none;
+        border-radius: 50%;
+        background: transparent;
+        color: var(--muted);
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+      }
+      .tab-close:hover {
+        background: #3a423a;
+        color: var(--text);
+      }
+      .tab-new {
+        width: 26px;
+        height: 26px;
+        border: 1px solid transparent;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 17px;
+        cursor: pointer;
+        margin-bottom: 2px;
+      }
+      .tab-new:hover {
+        background: #1a201a;
+        border-color: var(--line);
+        color: var(--text);
+      }
+      .toolbar {
+        height: 53px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px;
+      }
+      .nav-btn {
+        width: 28px;
+        height: 28px;
+        border: 1px solid transparent;
+        border-radius: 4px;
+        background: transparent;
+        color: #c4cbc0;
+        font-size: 14px;
+        cursor: pointer;
+        line-height: 1;
+      }
+      .nav-btn:hover {
+        background: #232a23;
+        border-color: var(--line);
+      }
+      .nav-btn:disabled {
+        opacity: 0.3;
+        cursor: default;
+      }
+      .record {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        height: 30px;
+        padding: 0 11px;
+        border-radius: 5px;
+        border: 1px solid #5a2a22;
+        background: #2a1a17;
+        color: #f3c3ba;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+      .record:hover {
+        border-color: var(--record);
+      }
+      .record .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--record);
+        flex: none;
+      }
+      .record.live {
+        background: #3a1c17;
+        border-color: var(--record);
+        color: #ffd9d2;
+      }
+      .record.live .dot {
+        animation: pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%,
+        100% {
+          box-shadow: 0 0 0 0 rgba(226, 72, 46, 0.45);
+        }
+        50% {
+          box-shadow: 0 0 0 5px rgba(226, 72, 46, 0);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .record.live .dot {
+          animation: none;
+        }
+      }
+      .record:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      .record-meta {
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 10px;
+        color: var(--muted);
+        white-space: nowrap;
+        min-width: 108px;
+      }
+      .address-wrap {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: #1a201a;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        padding: 0 10px;
+        height: 32px;
+        min-width: 0;
+      }
+      .scheme {
+        font-size: 10px;
+        color: var(--muted);
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+      }
+      .address {
+        flex: 1;
+        min-width: 0;
+        background: transparent;
+        border: none;
+        outline: none;
+        color: var(--text);
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 11px;
+      }
+      .workbench {
+        height: 30px;
+        padding: 0 10px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: transparent;
+        color: #c4cbc0;
+        font-size: 11px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .workbench:hover {
+        background: #232a23;
+      }
+      .download {
+        position: fixed;
+        right: 14px;
+        bottom: 14px;
+        z-index: 20;
+        max-width: 360px;
+        padding: 8px 11px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        background: #1a201a;
+        color: #c4cbc0;
+        font-size: 11px;
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+      }
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 30;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: rgba(17, 21, 15, 0.72);
+      }
+      .overlay.open {
+        display: flex;
+      }
+      .save-card {
+        width: 100%;
+        max-width: 480px;
+        background: var(--paper);
+        color: var(--ink);
+        border: 1px solid #c9cfc4;
+        border-radius: 8px;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+        overflow: hidden;
+      }
+      .save-head {
+        padding: 16px 18px;
+        border-bottom: 1px solid #d5dacf;
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .save-head h1 {
+        margin: 0;
+        font-size: 18px;
+        letter-spacing: -0.02em;
+      }
+      .save-count {
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 11px;
+        color: #687264;
+      }
+      .save-body {
+        padding: 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 13px;
+      }
+      .save-body label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #687264;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .save-body input,
+      .save-body select {
+        height: 34px;
+        border: 1px solid #b7c0b1;
+        border-radius: 5px;
+        background: #fff;
+        padding: 0 9px;
+        font-size: 13px;
+        color: var(--ink);
+        outline: none;
+      }
+      .save-body input:focus,
+      .save-body select:focus {
+        border-color: #2046c7;
+        box-shadow: 0 0 0 2px #e3e8fa;
+      }
+      .save-hint {
+        font-size: 12px;
+        color: #687264;
+        line-height: 1.5;
+      }
+      .save-error {
+        font-size: 12px;
+        color: #a3221a;
+        background: #fae2df;
+        border-left: 3px solid #a3221a;
+        padding: 8px 10px;
+        border-radius: 0 5px 5px 0;
+      }
+      .save-progress {
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 11px;
+        color: #2046c7;
+      }
+      .save-foot {
+        padding: 13px 18px;
+        border-top: 1px solid #d5dacf;
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      .save-foot button {
+        height: 32px;
+        padding: 0 13px;
+        border: 1px solid #b7c0b1;
+        border-radius: 5px;
+        background: #fff;
+        color: var(--ink);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .save-foot button.primary {
+        background: #2046c7;
+        border-color: #2046c7;
+        color: #fff;
+      }
+      .save-foot button.danger {
+        color: #a3221a;
+        border-color: #d8b7b2;
+      }
+      .save-foot button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .link-btn {
+        align-self: flex-start;
+        border: none;
+        background: transparent;
+        color: #2046c7;
+        font-size: 12px;
+        padding: 0;
+        cursor: pointer;
+        text-decoration: underline;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="chrome">
+      <div class="tabstrip" id="tabstrip"></div>
+      <div class="toolbar">
+        <button class="nav-btn" id="back" title="后退">←</button>
+        <button class="nav-btn" id="forward" title="前进">→</button>
+        <button class="nav-btn" id="reload" title="刷新">⟳</button>
+        <button class="record" id="record">
+          <span class="dot"></span>
+          <span id="record-label">录制</span>
+        </button>
+        <span class="record-meta" id="record-meta"></span>
+        <div class="address-wrap">
+          <span class="scheme" id="scheme"></span>
+          <input class="address" id="address" spellcheck="false" autocomplete="off" />
+        </div>
+        <button class="workbench" id="workbench">工作台</button>
+      </div>
+    </div>
+
+    <div class="download" id="download" style="display: none"></div>
+
+    <div class="overlay" id="overlay">
+      <div class="save-card">
+        <div class="save-head">
+          <h1>保存这次录制</h1>
+          <span class="save-count" id="save-count"></span>
+        </div>
+        <div class="save-body">
+          <label>
+            录制名称
+            <input id="save-name" placeholder="例如：订单导出流程" />
+          </label>
+          <label>
+            归属环境
+            <select id="save-env"></select>
+          </label>
+          <label id="save-new-env-row" style="display: none">
+            新环境名称
+            <input id="save-new-env" placeholder="例如：生产 ERP" />
+          </label>
+          <div class="save-hint" id="save-hint"></div>
+          <button class="link-btn" id="refresh-env" style="display: none">重新获取环境列表</button>
+          <div class="save-error" id="save-error" style="display: none"></div>
+          <div class="save-progress" id="save-progress" style="display: none"></div>
+        </div>
+        <div class="save-foot">
+          <button class="danger" id="discard">丢弃录制</button>
+          <button class="primary" id="save">保存并分析</button>
+        </div>
+      </div>
+    </div>
+
+    <script src="./browser.js"></script>
+  </body>
+</html>

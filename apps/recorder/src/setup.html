@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' file:"
+    />
+    <title>连接 webxport</title>
+    <style>
+      :root {
+        --paper: #eef0ea;
+        --panel: #fbfcf8;
+        --ink: #11150f;
+        --muted: #687264;
+        --line: #c9cfc4;
+        --action: #2046c7;
+        --record: #db4028;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--paper);
+        color: var(--ink);
+        font-family: "Avenir Next", "Helvetica Neue", Arial, sans-serif;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 15px;
+      }
+      .mark {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--record);
+        box-shadow: 0 0 0 3px #f6d8d2;
+      }
+      h1 {
+        margin: 0;
+        font-size: 22px;
+        letter-spacing: -0.02em;
+        font-weight: 600;
+      }
+      p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.6;
+      }
+      label {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+      }
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      input {
+        width: 100%;
+        height: 36px;
+        border: 1px solid var(--line);
+        border-radius: 5px;
+        background: #fff;
+        padding: 0 10px;
+        font-family: "SFMono-Regular", Menlo, Consolas, monospace;
+        font-size: 12px;
+        color: var(--ink);
+        outline: none;
+      }
+      input:focus {
+        border-color: var(--action);
+        box-shadow: 0 0 0 2px #e3e8fa;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 4px;
+      }
+      button {
+        height: 34px;
+        padding: 0 14px;
+        border-radius: 5px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--ink);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--action);
+        border-color: var(--action);
+        color: #fff;
+      }
+      .error {
+        color: #a3221a;
+        font-size: 12px;
+        min-height: 16px;
+      }
+    </style>
+  </head>
+  <body>
+    <form class="card" id="form">
+      <div class="brand"><span class="mark"></span>webxport</div>
+      <div>
+        <h1>连接到控制台</h1>
+        <p style="margin-top: 6px">
+          填写 webxport 服务端地址。录制窗口会使用独立的分区保存登录态，不影响你日常使用的浏览器。
+        </p>
+      </div>
+      <div class="field">
+        <label for="server">服务器地址</label>
+        <input id="server" placeholder="http://127.0.0.1:8787" autocomplete="off" spellcheck="false" />
+      </div>
+      <div class="error" id="error"></div>
+      <div class="actions">
+        <button type="button" id="cancel">退出</button>
+        <button type="submit" class="primary">保存并打开</button>
+      </div>
+    </form>
+    <script src="./setup.js"></script>
+  </body>
+</html>
