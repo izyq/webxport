@@ -159,6 +159,18 @@ function isDetectableTextBody(contentType: string, buffer: Buffer): boolean {
   return !buffer.subarray(0, 2048).includes(0)
 }
 
+export function parseFormFields(text: string): FormFieldSpec[] {
+  const fields: FormFieldSpec[] = []
+  for (const [name, rawValue] of new URLSearchParams(text)) {
+    const detected = detectCodecs(rawValue)
+    // 外层表单已解码，字段里的 JSON 仍需单独序列化，才能按内层路径编辑。
+    fields.push(detected.kind === 'json' || shouldAutoEncode(detected.codecs)
+      ? { name, value: detected.value, codecs: detected.codecs }
+      : { name, value: rawValue, codecs: [] })
+  }
+  return fields
+}
+
 function parseRequestBody(exchange: ExchangeInput): RequestBodySpec | null {
   if (exchange.requestBody === null || exchange.requestBody.length === 0) return null
   const contentType = exchange.requestContentType ?? ''
@@ -177,17 +189,7 @@ function parseRequestBody(exchange: ExchangeInput): RequestBodySpec | null {
     }
   }
   if (lower.includes('application/x-www-form-urlencoded')) {
-    const params = new URLSearchParams(text)
-    const fields: FormFieldSpec[] = []
-    for (const [name, rawValue] of params.entries()) {
-      const detected = detectCodecs(rawValue)
-      if (shouldAutoEncode(detected.codecs)) {
-        fields.push({ name, value: detected.value, codecs: detected.codecs })
-      } else {
-        fields.push({ name, value: rawValue, codecs: [] })
-      }
-    }
-    return { kind: 'form', fields }
+    return { kind: 'form', fields: parseFormFields(text) }
   }
   if (isDetectableTextBody(contentType, exchange.requestBody)) {
     const detected = detectCodecs(text)

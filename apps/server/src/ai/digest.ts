@@ -1,6 +1,7 @@
 import { detectCodecs, isSensitiveHeader, type JsonValue } from '@webxport/core'
 import type { BlobStore } from '../blob-store.js'
 import { many, one, type Db, type EnvironmentRow, type EnvVarRow, type ExchangeRow, type RecordingRow } from '../db.js'
+import { parseFormFields } from '../tool-builder.js'
 
 const MAX_EXCHANGES = 30
 const MAX_TEXT_CHARS = 2500
@@ -102,14 +103,15 @@ function bodyDigest(
     }
   }
   if (lower.includes('application/x-www-form-urlencoded')) {
-    const params = new URLSearchParams(buffer.toString('utf8'))
-    const value: Record<string, JsonValue> = {}
-    for (const [key, item] of params.entries()) {
-      const existing = value[key]
-      if (existing === undefined) value[key] = item
-      else if (Array.isArray(existing)) existing.push(item)
-      else value[key] = [existing, item]
+    const valuesByName = new Map<string, JsonValue[]>()
+    for (const { name, value } of parseFormFields(buffer.toString('utf8'))) {
+      const values = valuesByName.get(name)
+      if (values === undefined) valuesByName.set(name, [value])
+      else values.push(value)
     }
+    const value = Object.fromEntries(
+      [...valuesByName].map(([name, values]) => [name, values.length === 1 ? values[0] ?? null : values]),
+    )
     return { contentType, size, kind: 'form', value: truncateJson(value, 0) }
   }
   let hasNul = false

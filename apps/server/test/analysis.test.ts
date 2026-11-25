@@ -9,12 +9,25 @@ import { once } from 'node:events'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import type { AnalysisDigest } from '../src/ai/digest.js'
 import { buildApp, type AppHandle } from '../src/app.js'
 import type { ServerConfig } from '../src/config.js'
 
 process.env.WEBXPORT_LOG_LEVEL = 'silent'
 
 const AUTH = 'Bearer secret-token-123'
+const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded; charset=UTF-8'
+const FORM_PAYLOAD = {
+  pageInfo: { allRowNum: 5830, curPageNum: 1, rowOfPage: 20 },
+  query: { kssj: '2026-11-24', jssj: '2026-11-24', transName: '翠竹二路', dqbm: 1218 },
+}
+const FORM_INPUTS = [
+  ['pageInfo.curPageNum', 'page', 'number', 2],
+  ['pageInfo.rowOfPage', 'pageSize', 'number', 50],
+  ['query.kssj', 'startDate', 'string', '2026-11-23'],
+  ['query.jssj', 'endDate', 'string', '2026-11-25'],
+  ['query.transName', 'lineName', 'string', '中文+A&B'],
+] as const
 
 const PLAN = {
   tool: {
@@ -40,6 +53,17 @@ const PLAN = {
     },
     { index: 1, purpose: '创建导出任务', candidateParams: [], extracts: [] },
     { index: 2, purpose: '下载导出文件', candidateParams: [], extracts: [] },
+    {
+      index: 3,
+      purpose: '按条件查询',
+      candidateParams: FORM_INPUTS.map(([field, name, type]) => ({
+        location: 'body',
+        path: `dataWrap.${field}`,
+        name,
+        type,
+      })),
+      extracts: [],
+    },
   ],
   envBindings: [
     { header: 'authorization', suggestedEnvName: 'ERP_TOKEN', prefix: 'Bearer ' },
@@ -60,7 +84,9 @@ async function getFreePort(): Promise<number> {
 async function startErpFixture(): Promise<{
   server: ReturnType<typeof createServer>
   base: string
+  receivedForm: () => URLSearchParams | undefined
 }> {
+  let receivedForm: URLSearchParams | undefined
   const server = createServer((request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? '/', 'http://fixture.local')
     const chunks: Buffer[] = []
@@ -89,6 +115,17 @@ async function startErpFixture(): Promise<{
         response.end('id,total\no1,10\no2,20\n')
         return
       }
+      if (url.pathname === '/api/load' && request.method === 'POST') {
+        if (request.headers['content-type'] !== FORM_CONTENT_TYPE) {
+          response.writeHead(415)
+          response.end()
+          return
+        }
+        receivedForm = new URLSearchParams(Buffer.concat(chunks).toString('utf8'))
+        response.writeHead(200, { 'Content-Type': 'application/json' })
+        response.end('{}')
+        return
+      }
       response.writeHead(404, { 'Content-Type': 'application/json' })
       response.end('{}')
     })
@@ -96,7 +133,7 @@ async function startErpFixture(): Promise<{
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const address = server.address() as AddressInfo
-  return { server, base: `http://127.0.0.1:${address.port}` }
+  return { server, base: `http://127.0.0.1:${address.port}`, receivedForm: () => receivedForm }
 }
 
 interface ApiResponse {
@@ -163,6 +200,7 @@ function exchangePayload(
 test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { timeout: 120_000 }, async () => {
   const erp = await startErpFixture()
   let failAi = false
+  let formDigest: AnalysisDigest['exchanges'][number]['requestBody'] | undefined
   const aiServer = createServer((request: IncomingMessage, response: ServerResponse) => {
     const chunks: Buffer[] = []
     request.on('data', (chunk: Buffer) => chunks.push(chunk))
@@ -172,6 +210,12 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
         response.end()
         return
       }
+      const chat = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+        messages: { content: string }[]
+      }
+      const userMessage = chat.messages[1]?.content ?? ''
+      const digest = JSON.parse(userMessage.slice(userMessage.indexOf('\n') + 1)) as AnalysisDigest
+      formDigest = digest.exchanges.find((exchange) => exchange.requestBody.kind === 'form')?.requestBody
       const content = failAi ? '这不是 JSON' : JSON.stringify(PLAN)
       response.writeHead(200, { 'Content-Type': 'application/json' })
       response.end(
@@ -290,6 +334,16 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
         ],
         'id,total\no1,10\no2,20\n',
       ),
+      exchangePayload(
+        4,
+        'POST',
+        `${erp.base}/api/load`,
+        [['Authorization', AUTH], ['Content-Type', FORM_CONTENT_TYPE]],
+        `dataWrap=${encodeURIComponent(JSON.stringify(FORM_PAYLOAD))}&mode=list&tag=x&tag=y`,
+        200,
+        [['Content-Type', 'application/json']],
+        '{}',
+      ),
     ]
     const upload = await fetch(`${base}/api/recordings/${recordingId}/exchanges`, {
       method: 'POST',
@@ -314,7 +368,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     const analysisExchangeIds = exchangeRows
       .filter((item) => item.type !== 'Document')
       .map((item) => item.id)
-    assert.equal(analysisExchangeIds.length, 3)
+    assert.equal(analysisExchangeIds.length, 4)
 
     const analysis = await jsonCall(
       base,
@@ -348,6 +402,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     ).session
     assert.equal(session.status, 'ready')
     assert.ok(session.plan !== null)
+    assert.deepEqual(formDigest?.value, { dataWrap: FORM_PAYLOAD, mode: 'list', tag: ['x', 'y'] })
     assert.deepEqual(
       session.questions.map((question) => question.id),
       ['params', 'env:authorization', 'output'],
@@ -408,6 +463,10 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
       }
     ).session
     assert.equal(updated.spec.inputSchema.required.includes('status'), true)
+    assert.deepEqual(updated.warnings.filter((warning) => warning.startsWith('未能应用参数')), [])
+    for (const [, name] of FORM_INPUTS) {
+      assert.ok(updated.spec.inputSchema.required.includes(name), name)
+    }
     assert.deepEqual(updated.spec.steps[0]?.extract.orderIds, {
       from: 'body',
       jsonPath: '$.data[*].id',
@@ -453,8 +512,19 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     await client.connect(transport)
     const listed = await client.listTools()
     assert.ok(listed.tools.some((item) => item.name === tool.slug))
-    const call = await client.callTool({ name: tool.slug, arguments: { status: 'paid' } })
+    const formArguments = Object.fromEntries(FORM_INPUTS.map(([, name, , value]) => [name, value]))
+    const call = await client.callTool({
+      name: tool.slug,
+      arguments: { status: 'paid', ...formArguments },
+    })
     assert.notEqual(call.isError, true, JSON.stringify(call.content))
+    const replayedForm = erp.receivedForm()
+    assert.equal(replayedForm?.get('mode'), 'list')
+    assert.deepEqual(replayedForm?.getAll('tag'), ['x', 'y'])
+    assert.deepEqual(JSON.parse(replayedForm?.get('dataWrap') ?? 'null'), {
+      pageInfo: { allRowNum: 5830, curPageNum: 2, rowOfPage: 50 },
+      query: { kssj: '2026-11-23', jssj: '2026-11-25', transName: '中文+A&B', dqbm: 1218 },
+    })
     const structured = call.structuredContent as
       | { artifact?: { url: string; filename: string } }
       | undefined
