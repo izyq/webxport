@@ -41,11 +41,9 @@ export function redactJsonValue(value: JsonValue, secrets: readonly string[]): J
   if (typeof value === 'string') return redactText(value, secrets)
   if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, secrets))
   if (value !== null && typeof value === 'object') {
-    const result: Record<string, JsonValue> = {}
-    for (const [key, item] of Object.entries(value)) {
-      result[key] = redactJsonValue(item, secrets)
-    }
-    return result
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, redactJsonValue(item, secrets)]),
+    )
   }
   return value
 }

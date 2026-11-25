@@ -130,8 +130,13 @@ export interface RunnerResult {
   errorMessage: string | null
   output: JsonValue | null
   artifact: ArtifactLink | null
-  steps: StepTrace[]
+  steps: readonly StepTrace[]
   durationMs: number
+}
+
+export interface GeneratedScript {
+  code: string
+  explanation: string
 }
 
 export interface RunSummary {

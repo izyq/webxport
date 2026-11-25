@@ -12,4 +12,5 @@ export interface StepTrace {
   readonly extracted: Readonly<Record<string, JsonValue>>
   readonly pollAttempts: number | null
   readonly error: string | null
+  readonly scriptLogs?: readonly string[]
 }

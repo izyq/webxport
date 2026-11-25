@@ -22,6 +22,7 @@ import {
   type RunRow,
   type ToolRow,
 } from './db.js'
+import { upsertEnvVars } from './env-vars.js'
 
 const ARTIFACT_URL_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_JSON_RESPONSE_BYTES = 20 * 1024 * 1024
@@ -78,7 +79,7 @@ function loadEnv(
     'SELECT * FROM env_vars WHERE environment_id = @environmentId',
     { environmentId },
   )
-  const env: Record<string, string> = {}
+  const env: Record<string, string> = Object.create(null) as Record<string, string>
   for (const row of rows) {
     env[row.name] = decryptString(row.value_ciphertext, deps.config.masterKey)
   }
@@ -167,6 +168,10 @@ export async function runTool(deps: RunnerDeps, request: RunToolRequest): Promis
             : MAX_JSON_RESPONSE_BYTES,
       },
       deps: createSystemDeps(),
+      onEnvWrites(writes) {
+        for (const { value } of writes) secrets.push(value)
+        upsertEnvVars(db, config.masterKey, environment.id, writes)
+      },
     })
   } catch (error) {
     const message = redactText(
@@ -190,16 +195,23 @@ export async function runTool(deps: RunnerDeps, request: RunToolRequest): Promis
     }
   }
 
-  const redactedSteps = result.steps.map((step) => ({
-    ...step,
-    url: step.url === null ? null : redactText(step.url, secrets),
-    extracted: redactJsonValue(step.extracted, secrets) as Readonly<Record<string, JsonValue>>,
-    error: step.error === null ? null : redactText(step.error, secrets),
-  }))
+  const redactedSteps = result.steps.map((step) => {
+    const scriptLogs = step.scriptLogs?.map((line) => redactText(line, secrets))
+    return {
+      ...step,
+      url: step.url === null ? null : redactText(step.url, secrets),
+      extracted: redactJsonValue(step.extracted, secrets) as Readonly<Record<string, JsonValue>>,
+      error: step.error === null ? null : withScriptLogTail(redactText(step.error, secrets), scriptLogs ?? []),
+      ...(scriptLogs === undefined ? {} : { scriptLogs }),
+    }
+  })
   redactedSteps.forEach((step, index) => insertRunStep(db, runId, index, step))
 
   if (!result.ok) {
-    const message = redactText(result.error.message, secrets)
+    const message = withScriptLogTail(
+      redactText(result.error.message, secrets),
+      redactedSteps.flatMap((step) => step.scriptLogs ?? []),
+    )
     run(
       db,
       `UPDATE runs SET status = 'failed', error_code = @code, error_message = @message, finished_at = @finishedAt WHERE id = @id`,
@@ -277,6 +289,11 @@ export async function runTool(deps: RunnerDeps, request: RunToolRequest): Promis
     steps: redactedSteps,
     durationMs: result.durationMs,
   }
+}
+
+function withScriptLogTail(message: string, logs: readonly string[]): string {
+  if (logs.length === 0) return message
+  return `${message}\n最近脚本日志：\n${logs.slice(-3).map((line) => line.slice(0, 500)).join('\n')}`
 }
 
 export interface RunDetail {

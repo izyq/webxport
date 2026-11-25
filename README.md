@@ -6,7 +6,7 @@
 - **录制在本地缓冲**：点录制开始捕获窗口内所有标签页的 HTTP 请求；停止后只有保存到某个环境才会产生服务端记录。
 - **AI 分析 + 卡片确认**：AI 识别候选参数、跨步骤动态值、凭证头绑定和输出方式；不确定的信息以卡片让用户选择，生成草稿后再确认发布。
 - **服务端重放**：Runner 不依赖录制器在线，所有出站请求受环境白名单和内网拦截约束。
-- **外部维护登录态**：工具只引用 `{{ env.NAME }}`，环境变量由控制台或带 `env:write` 权限的 API Key 维护。
+- **维护登录态**：工具可引用 `{{ env.NAME }}`。控制台、带 `env:write` 权限的 API Key，以及 HTTP 步骤脚本都可以更新环境变量。
 - **编码解析**：URL / Base64 / Base64URL / JSON / form / hex 的多层嵌套自动识别，像 CyberChef 一样展示解码结果，重放时按配方包装回去。
 
 ## 架构
@@ -39,7 +39,7 @@
    - 凭证头（Authorization、Cookie 等）的真实值会随摘要发给模型，并按录制值自动创建/更新环境变量，生成后可以直接试跑；
    - 跨步骤动态值（响应里的 ID、任务号）由确定性规则自动绑定并标注；
    - 应用选择生成草稿，可在完整编辑器里检查、试运行、发布。
-5. 发布后，MCP 客户端可以调用；重放时只使用环境变量和录制白名单。
+5. 发布后，MCP 客户端可以调用。重放和脚本的出站请求都受环境的网络策略约束。
 
 不接 AI 也可以工作：在录制详情里勾选请求，手工生成工具（凭证头会自动创建环境变量并绑定），再用编辑器完成参数化和编码解析。
 
@@ -62,7 +62,40 @@ Key 在服务端加密保存且不回显。AI 只生成计划和草稿，不执�
 - 编辑器点击「编码」打开抽屉：自动识别、手动增删编码层、查看解码后的 JSON/文本、在解码层参数化；
 - 重放时先解析模板，再反向编码；URL 外层的百分号编码由 URL 构造自动处理。
 
-第一版支持 `url`、`base64`、`base64url`、`json`、`form`、`hex`。Tool Spec v1 仍然兼容，在编辑器里保存后升级为 v2。
+第一版支持 `url`、`base64`、`base64url`、`json`、`form`、`hex`。Tool Spec v1 仍然兼容，编辑器会把旧结构升级到 v2；添加 HTTP 步骤脚本时升级到 v3。
+
+## HTTP 步骤脚本
+
+在工具编辑器选中 HTTP 步骤后，可填写「预请求脚本」和「请求后脚本」。脚本使用异步 JavaScript 函数体，可直接写 `await` 和 `return`。首次添加脚本会将 Tool Spec 升级到 v3。也可以点「AI 生成」描述需求，预览代码和说明，再点「应用」写入草稿。试运行、保存和发布使用工具编辑器里的原有操作。
+
+完整的 API 表、执行顺序、更多示例、限制和排错见 [docs/http-scripts.md](docs/http-scripts.md)。
+
+- 预请求脚本在模板解析后运行，可修改 `ctx.request` 的 `method`、`url`、`headers` 和 `body`。可用 `ctx.setHeader`、`ctx.getHeader`、`ctx.deleteHeader` 和 `ctx.setQueryParam`。每次重试和轮询都从原始解析结果重新执行预请求脚本。
+- 请求后脚本可读取 `ctx.response` 的 `status`、`headers`、`body`、`data` 和 `json()` / `text()`。普通步骤在状态验收前运行请求后脚本。轮询源步骤在满足 `until` 时运行一次。二进制请求体在脚本中显示为 `null`，未替换时按原字节发送。二进制响应的 `body` 和 `data` 为 `null`。
+- 通过 `ctx.env.NAME` 可读取环境变量。`ctx.env.set(name, value)` 将值转成字符串并更新脚本中的变量，脚本成功结束后加密写回，供后续步骤和下次运行使用。`ctx.inputs` 和 `ctx.steps` 为只读。
+- `await ctx.fetch(url, { method, headers, body })` 使用与主请求相同的白名单、私网、逐跳重定向和响应大小规则。`body` 传字符串，返回值包含 `status`、`ok`、`headers`、`body` 和 `text()` / `json()`。HTTP 4xx/5xx 正常返回，网络或策略错误可用 `try/catch` 捕获。现有 HTTP 层会过滤脚本设置的 `Host`、`Content-Length`、`Accept-Encoding` 等头。
+- `ctx.crypto` 支持 `md5`、`sha1`、`sha256`、`hmacSha256(key, data, encoding)`（默认 `hex`）、`base64Encode`、`base64Decode`、`urlEncode`、`urlDecode` 和 `randomHex(bytes)`。`ctx.now()` 返回毫秒时间戳，可以用 `ctx.assert` 断言、用 `ctx.log` 或 `console.log` 记录日志。
+- 脚本返回的 JSON 对象会加入步骤输出，覆盖同名 `extract`，同名时以请求后脚本的输出为准。后续步骤可直接使用 `{{ steps.stepId.键名 }}`。无需预先声明脚本输出或环境变量。
+- 每个脚本最多执行 10 秒，也受工具剩余时间约束。代码上限 64 KB，返回对象上限 1 MB，日志上限 200 行及 1 MB。试运行展示脱敏日志，失败信息包含最后几行。
+
+例如，以下预请求脚本从同源接口获取并缓存令牌，再设置当前请求头。当前步骤的 `{{ env.ERP_TOKEN }}` 模板在脚本运行前就已解析，首次写入时请直接调用 `ctx.setHeader`，后续步骤即可使用模板。
+
+```js
+let token = ctx.env.ERP_TOKEN
+if (!token) {
+  const tokenUrl = ctx.request.url.replace(/\/[^/]*$/, '/token')
+  const response = await ctx.fetch(tokenUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clientId: ctx.env.ERP_CLIENT_ID }),
+  })
+  ctx.assert(response.ok, `获取令牌失败（HTTP ${response.status}）`)
+  token = response.json().token
+  ctx.assert(typeof token === 'string' && token.length > 0, '响应缺少令牌')
+  ctx.env.set('ERP_TOKEN', token)
+}
+ctx.setHeader('Authorization', 'Bearer ' + token)
+```
 
 ## 快速开始
 
@@ -129,7 +162,7 @@ Claude Code 也可以用命令注册：
 claude mcp add --transport http webxport http://127.0.0.1:8787/mcp --header "Authorization: Bearer wx_..."
 ```
 
-工具名即工具编辑器里的「标识」；参数表和描述都来自工具定义。
+MCP 调用使用工具编辑器里的「标识」。标识区分大小写，长度为 1–128 个字符，可使用英文字母、数字、下划线 `_`、连字符 `-` 和点号 `.`。参数表和描述来自工具定义。
 
 ## 配置
 

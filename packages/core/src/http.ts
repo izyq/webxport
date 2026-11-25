@@ -23,6 +23,7 @@ export interface ResolvedHttpRequest {
   readonly headers: readonly (readonly [string, string])[]
   readonly body: Buffer | null
   readonly timeoutMs: number
+  readonly allowInvalidJson?: boolean
 }
 
 export interface HttpResponseData {
@@ -244,10 +245,23 @@ function looksLikeText(buffer: Buffer): boolean {
   return true
 }
 
+export function isTextHttpBody(buffer: Buffer, contentType: string): boolean {
+  const lower = contentType.toLowerCase()
+  return (
+    lower.includes('json') ||
+    lower.startsWith('text/') ||
+    lower.includes('application/xml') ||
+    lower.includes('application/x-www-form-urlencoded') ||
+    lower.includes('application/javascript') ||
+    (lower === '' && looksLikeText(buffer))
+  )
+}
+
 function parseBody(
   buffer: Buffer,
   contentType: string,
   url: string,
+  allowInvalidJson: boolean,
 ): Pick<HttpResponseData, 'bodyKind' | 'json'> {
   const lower = contentType.toLowerCase()
   if (lower.includes('json')) {
@@ -255,17 +269,12 @@ function parseBody(
     try {
       return { bodyKind: 'json', json: JSON.parse(buffer.toString('utf8')) as JsonValue }
     } catch (error) {
+      if (allowInvalidJson) return { bodyKind: 'text', json: null }
       const excerpt = buffer.toString('utf8').slice(0, 300)
       throw new ToolRunError(null, `响应声明为 JSON 但解析失败（${url}）：${excerpt}`, error)
     }
   }
-  const textLike =
-    lower.startsWith('text/') ||
-    lower.includes('application/xml') ||
-    lower.includes('application/x-www-form-urlencoded') ||
-    lower.includes('application/javascript') ||
-    (lower === '' && looksLikeText(buffer))
-  return { bodyKind: textLike ? 'text' : 'binary', json: null }
+  return { bodyKind: isTextHttpBody(buffer, contentType) ? 'text' : 'binary', json: null }
 }
 
 function buildRedirectRequest(
@@ -294,9 +303,11 @@ function buildRedirectRequest(
 export async function performRequest(
   request: ResolvedHttpRequest,
   policy: HttpPolicy,
+  cancellation?: AbortSignal,
 ): Promise<HttpResponseData> {
   const agent = createGuardedAgent(policy)
-  const signal = AbortSignal.timeout(request.timeoutMs)
+  const timeout = AbortSignal.timeout(request.timeoutMs)
+  const signal = cancellation === undefined ? timeout : AbortSignal.any([timeout, cancellation])
   try {
     let current: {
       method: string
@@ -362,7 +373,7 @@ export async function performRequest(
       const buffer = await readLimitedBody(response, policy.maxResponseBytes)
       const headersRecord = headersToRecord(response.headers)
       const contentType = headersRecord['content-type'] ?? ''
-      const parsed = parseBody(buffer, contentType, current.url)
+      const parsed = parseBody(buffer, contentType, current.url, request.allowInvalidJson === true)
 
       return {
         url: current.url,
@@ -373,6 +384,11 @@ export async function performRequest(
         json: parsed.json,
       }
     }
+  } catch (error) {
+    if (timeout.aborted && !(error instanceof WebxportError)) {
+      throw new RunTimeoutError(null, `请求超时（${request.timeoutMs}ms）：${request.url}`)
+    }
+    throw error
   } finally {
     // 每次请求使用独立 Agent，直接销毁，避免等待 keep-alive 连接自然关闭
     agent.destroy()

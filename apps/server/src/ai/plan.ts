@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { toolSlugSchema } from '../tool-slug.js'
 import type { AnalysisDigest } from './digest.js'
 
 export const CANDIDATE_LOCATIONS = ['query', 'body', 'header', 'path'] as const
@@ -43,7 +44,7 @@ export interface PlanStep {
 }
 
 export interface AnalysisPlan {
-  readonly tool: { readonly name: string; readonly description: string }
+  readonly tool: { readonly name: string; readonly description: string; readonly slug?: string }
   readonly steps: readonly PlanStep[]
   readonly envBindings: readonly EnvBinding[]
   readonly output: PlanOutput
@@ -94,6 +95,7 @@ const planSchema = z.object({
   tool: z.object({
     name: z.string().min(1).max(100),
     description: z.string().max(2000).default(''),
+    slug: toolSlugSchema.optional().catch(undefined),
   }),
   steps: z.array(stepSchema).min(1),
   envBindings: z.array(envBindingSchema).default([]),
@@ -123,8 +125,13 @@ export function parsePlan(raw: unknown, exchangeCount: number): AnalysisPlan {
     })),
   }))
   const lastIndex = Math.max(exchangeCount - 1, 0)
+  const { slug } = parsed.tool
   return {
-    tool: { name: parsed.tool.name.trim(), description: parsed.tool.description.trim() },
+    tool: {
+      name: parsed.tool.name.trim(),
+      description: parsed.tool.description.trim(),
+      ...(slug === undefined ? {} : { slug }),
+    },
     steps,
     envBindings: parsed.envBindings,
     output: {

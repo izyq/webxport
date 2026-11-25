@@ -9,12 +9,15 @@ import {
   setAtPath,
   type Extractor,
   type JsonValue,
+  type ToolSpec,
 } from '@webxport/core/browser'
 import { JsonTree } from '../../components/JsonTree'
 import { Notice } from '../../components/ui'
 import type { ExchangeDetail } from '../../types'
 import { CodecDrawer } from './CodecDrawer'
+import { ScriptEditor } from './ScriptEditor'
 import {
+  editStepScript,
   inputTemplate,
   shouldAutoEncode,
   structuredQuery,
@@ -23,6 +26,8 @@ import {
 } from './helpers'
 
 interface RequestEditorProps {
+  toolId: string
+  spec: ToolSpec
   step: MutableHttpStep
   onEdit: (mutate: (draft: MutableSpec) => void) => void
   onRequestParam: (
@@ -700,6 +705,18 @@ export function RequestEditor(props: RequestEditorProps): React.JSX.Element {
           </div>
         </div>
       </div>
+
+      {(['pre', 'post'] as const).map((phase) => (
+        <ScriptEditor
+          key={`${step.id}-${phase}`}
+          toolId={props.toolId}
+          spec={props.spec}
+          stepId={step.id}
+          phase={phase}
+          code={step.scripts?.[phase]?.code ?? ''}
+          onEdit={(code) => onEdit((draft) => editStepScript(draft, step.id, phase, code))}
+        />
+      ))}
 
       <div className="panel">
         <div className="panel-head">

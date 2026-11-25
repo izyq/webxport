@@ -554,7 +554,7 @@ export function ToolEditorPage(): React.JSX.Element {
                   </span>
                   <span className="step-sub">
                     {step.kind === 'http'
-                      ? `${Object.keys(step.extract).length} 个输出`
+                      ? `${Object.keys(step.extract).length} 项抽取`
                       : `${step.intervalMs} ms / ${step.timeoutMs} ms`}
                   </span>
                 </div>
@@ -606,6 +606,8 @@ export function ToolEditorPage(): React.JSX.Element {
               </div>
             ) : selectedStep.kind === 'http' ? (
               <RequestEditor
+                toolId={detail.tool.id}
+                spec={spec}
                 step={selectedStep as MutableHttpStep}
                 onEdit={editSpec}
                 onRequestParam={openParamDialog}

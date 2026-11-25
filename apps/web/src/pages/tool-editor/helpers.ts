@@ -8,6 +8,7 @@ import {
   type Extractor,
   type FormFieldSpec,
   type JsonValue,
+  type ScriptPhase,
   type StructuredUrlSpec,
   type ToolSpec,
 } from '@webxport/core/browser'
@@ -58,6 +59,7 @@ export interface MutableHttpStep {
   }
   extract: Record<string, Extractor>
   acceptStatus?: number[]
+  scripts?: Partial<Record<ScriptPhase, { code: string }>>
 }
 
 export interface MutablePollStep {
@@ -79,7 +81,7 @@ export interface MutableInputProperty {
 }
 
 export interface MutableSpec {
-  version: 1 | 2
+  version: ToolSpec['version']
   environmentId: string
   timeoutMs: number
   inputSchema: {
@@ -124,10 +126,10 @@ function toMutableStructured(url: StructuredUrlSpec): Extract<MutableUrl, { kind
   }
 }
 
-/** 把 v1 工具与旧 URL 字符串迁移成编辑器使用的 v2 结构。 */
+/** 迁移旧 URL 和表单结构，保留脚本工具的版本。 */
 export function normalizeSpecForEditor(spec: ToolSpec): ToolSpec {
   const draft = cloneSpec(spec)
-  draft.version = 2
+  if (draft.version === 1) draft.version = 2
   for (const step of draft.steps) {
     if (step.kind !== 'http') continue
     if (typeof step.request.url === 'string') {
@@ -184,6 +186,19 @@ export function createStarterSpec(environmentId: string, startUrl: string): Tool
 export function findHttpStep(spec: MutableSpec, stepId: string): MutableHttpStep | undefined {
   const step = spec.steps.find((item) => item.id === stepId)
   return step !== undefined && step.kind === 'http' ? step : undefined
+}
+
+export function editStepScript(spec: MutableSpec, stepId: string, phase: ScriptPhase, code: string): void {
+  const step = findHttpStep(spec, stepId)
+  if (step === undefined) return
+  if (code === '') {
+    if (step.scripts === undefined) return
+    delete step.scripts[phase]
+    if (Object.keys(step.scripts).length === 0) delete step.scripts
+    return
+  }
+  step.scripts = { ...step.scripts, [phase]: { code } }
+  spec.version = 3
 }
 
 export function firstHttpStepId(spec: MutableSpec): string {

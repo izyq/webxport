@@ -14,21 +14,27 @@ interface TestPanelProps {
 export function TestPanel(props: TestPanelProps): React.JSX.Element {
   const { spec } = props
   const signature = Object.keys(spec.inputSchema.properties).join(',')
+  const specSignature = JSON.stringify(spec)
   const [values, setValues] = useState<Record<string, string>>(() => defaultInputValues(spec))
-  const [result, setResult] = useState<RunnerResult | null>(null)
+  const [completed, setCompleted] = useState<{ specSignature: string; result: RunnerResult } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const result = completed?.specSignature === specSignature ? completed.result : null
 
   useEffect(() => {
     setValues(defaultInputValues(spec))
-    setResult(null)
     setError(null)
   }, [signature])
+
+  useEffect(() => {
+    setCompleted(null)
+    setError(null)
+  }, [specSignature])
 
   const run = async (): Promise<void> => {
     setBusy(true)
     setError(null)
-    setResult(null)
+    setCompleted(null)
     const inputs: Record<string, JsonValue> = {}
     for (const [name, property] of Object.entries(spec.inputSchema.properties)) {
       const raw = values[name] ?? ''
@@ -53,7 +59,7 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
         'POST',
         { inputs, spec },
       )
-      setResult(response.result)
+      setCompleted({ specSignature, result: response.result })
     } catch (runError) {
       setError(messageOf(runError))
     } finally {
@@ -184,6 +190,12 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
                         <div className="mono small muted" style={{ marginTop: 3 }}>
                           输出 {JSON.stringify(step.extracted)}
                         </div>
+                      )}
+                      {step.scriptLogs === undefined || step.scriptLogs.length === 0 ? null : (
+                        <details>
+                          <summary className="small">脚本日志（{step.scriptLogs.length} 行）</summary>
+                          <pre className="code">{step.scriptLogs.join('\n')}</pre>
+                        </details>
                       )}
                     </div>
                     <span className={`trace-status ${step.status !== null && step.status < 400 ? 'ok' : 'bad'}`}>

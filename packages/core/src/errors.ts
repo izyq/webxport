@@ -40,6 +40,18 @@ export class ExtractError extends WebxportError {
   }
 }
 
+/** HTTP 步骤脚本执行、校验或写回失败。 */
+export class ScriptError extends WebxportError {
+  constructor(
+    readonly stepId: string,
+    readonly phase: 'pre' | 'post',
+    message: string,
+    cause?: unknown,
+  ) {
+    super('SCRIPT_ERROR', `步骤 ${stepId} 的${phase === 'pre' ? '预请求' : '请求后'}脚本失败：${message}`, cause)
+  }
+}
+
 /** 调用方传入的参数不满足 inputSchema。 */
 export class InputValidationError extends WebxportError {
   constructor(message: string) {

@@ -34,6 +34,7 @@ import {
   splitCredentialValue,
   type ExchangeInput,
 } from '../tool-builder.js'
+import { deriveSlug, uniqueSlug } from '../tool-slug.js'
 import { aiChat, parseAiJson } from './client.js'
 import { buildAnalysisDigest, type AnalysisDigest } from './digest.js'
 import {
@@ -44,7 +45,7 @@ import {
   type CandidateParam,
   type EnvBinding,
 } from './plan.js'
-import { readAiSettings } from './settings.js'
+import { requireAiCredentials } from './settings.js'
 
 type MutableSpec = DeepMutable<ToolSpec>
 type MutableStep = DeepMutable<ToolSpec['steps'][number]>
@@ -800,29 +801,6 @@ function missingEnvVars(
   return [...referenced].filter((name) => !existing.has(name))
 }
 
-function deriveSlug(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-  if (base.length === 0) return `tool_${randomUUID().replace(/-/g, '').slice(0, 8)}`
-  const slug = /^[a-z]/.test(base) ? base : `tool_${base}`
-  return slug.slice(0, 50)
-}
-
-function uniqueSlug(db: RouteDeps['db'], desired: string): string {
-  let candidate = desired
-  let index = 2
-  while (
-    one<{ id: string }>(db, 'SELECT id FROM tools WHERE slug = @slug', { slug: candidate }) !==
-    undefined
-  ) {
-    candidate = `${desired}_${index}`
-    index += 1
-  }
-  return candidate
-}
-
 function publishExistingTool(
   deps: RouteDeps,
   tool: ToolRow,
@@ -946,16 +924,7 @@ export async function analyzeRecording(
   exchangeIds: readonly string[] | null,
 ): Promise<PublicAnalysisSession> {
   const loaded = loadRecording(deps, userId, recordingId, exchangeIds)
-  const settings = readAiSettings(deps.db, deps.config)
-  if (settings.publicSettings.baseUrl.trim() === '' || settings.publicSettings.model.trim() === '') {
-    throw badRequest('请先在 AI 设置里填写服务地址和模型')
-  }
-  if (
-    settings.publicSettings.provider !== 'local' &&
-    (settings.credentials.apiKey === null || settings.credentials.apiKey === '')
-  ) {
-    throw badRequest('请先在 AI 设置里填写 API Key')
-  }
+  const credentials = requireAiCredentials(deps.db, deps.config)
 
   const { digest } = buildAnalysisDigest(deps.db, deps.blobs, loaded.recording, loaded.rows)
   const built = buildToolSpec(loaded.environment.id, loaded.inputs)
@@ -999,8 +968,8 @@ export async function analyzeRecording(
       userId,
       recordingId: loaded.recording.id,
       environmentId: loaded.environment.id,
-      provider: settings.publicSettings.provider,
-      model: settings.publicSettings.model,
+      provider: credentials.provider,
+      model: credentials.model,
       digest: encryptString(JSON.stringify(digest), deps.config.masterKey),
       spec: JSON.stringify(baseSpec),
       warnings: JSON.stringify(autoWarnings),
@@ -1011,14 +980,14 @@ export async function analyzeRecording(
 
   try {
     const messages = buildPlanMessages(digest)
-    let rawText = await aiChat(settings.credentials, messages, AI_TIMEOUT_MS)
+    let rawText = await aiChat(credentials, messages, AI_TIMEOUT_MS)
     let plan: AnalysisPlan
     try {
       plan = parsePlan(parseAiJson(rawText), loaded.rows.length)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       rawText = await aiChat(
-        settings.credentials,
+        credentials,
         [
           ...messages,
           { role: 'assistant', content: rawText.slice(0, 6000) },

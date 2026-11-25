@@ -94,6 +94,18 @@ export function readAiSettings(
   }
 }
 
+/** 录制分析与脚本生成使用同一套 AI 配置校验。 */
+export function requireAiCredentials(db: Db, config: ServerConfig): AiCredentials {
+  const { publicSettings, credentials } = readAiSettings(db, config)
+  if (publicSettings.baseUrl.trim() === '' || publicSettings.model.trim() === '') {
+    throw badRequest('请先在 AI 设置里填写服务地址和模型')
+  }
+  if (publicSettings.provider !== 'local' && (credentials.apiKey === null || credentials.apiKey === '')) {
+    throw badRequest('请先在 AI 设置里填写 API Key')
+  }
+  return credentials
+}
+
 export function saveAiSettings(
   db: Db,
   config: ServerConfig,

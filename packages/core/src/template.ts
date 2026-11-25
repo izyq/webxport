@@ -1,9 +1,8 @@
 import { TemplateError } from './errors.js'
 import type { JsonValue } from './spec.js'
 
-/** 步骤执行后可供后续步骤引用的值：status + 显式抽取结果。 */
+/** 步骤执行后可供后续步骤引用的状态、抽取结果和脚本输出。 */
 export interface StepTemplateValues {
-  readonly status: number
   readonly [name: string]: JsonValue
 }
 
@@ -18,7 +17,7 @@ export type TemplateRef =
   | { readonly scope: 'env'; readonly name: string; readonly raw: string }
   | { readonly scope: 'steps'; readonly stepId: string; readonly name: string; readonly raw: string }
 
-const REF_EXPRESSION = /^([A-Za-z][A-Za-z0-9_]*)((?:\.[A-Za-z0-9_-]+)+)$/
+const REF_EXPRESSION = /^([A-Za-z][A-Za-z0-9_]*)\.(.+)$/
 const WHOLE_REF = /^\{\{\s*([^{}]+?)\s*\}\}$/
 const INLINE_REF = /\{\{\s*([^{}]+?)\s*\}\}/g
 const SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
@@ -33,29 +32,28 @@ export function parseTemplateRef(expression: string): TemplateRef {
     throw new TemplateError(`无法解析模板引用 {{ ${expression} }}，格式应为 {{ inputs.x }} / {{ env.X }} / {{ steps.id.name }}`)
   }
   const scope = match[1]
-  const path = (match[2] ?? '').slice(1).split('.')
+  const name = match[2] ?? ''
   if (scope !== 'inputs' && scope !== 'env' && scope !== 'steps') {
     throw new TemplateError(`未知的引用作用域 ${scope}，只支持 inputs / env / steps`)
   }
-  if (path.length === 0 || path.some((segment) => !SEGMENT_PATTERN.test(segment))) {
-    throw new TemplateError(`引用 ${raw} 的路径不合法`)
-  }
   if (scope === 'env') {
-    if (path.length !== 1 || !ENV_NAME_PATTERN.test(path[0] ?? '')) {
+    if (!ENV_NAME_PATTERN.test(name)) {
       throw new TemplateError(`环境变量引用 ${raw} 不合法，格式应为 {{ env.NAME }}`)
     }
-    return { scope: 'env', name: path[0] ?? '', raw }
+    return { scope: 'env', name, raw }
   }
   if (scope === 'inputs') {
-    if (path.length !== 1 || !INPUT_NAME_PATTERN.test(path[0] ?? '')) {
+    if (!INPUT_NAME_PATTERN.test(name)) {
       throw new TemplateError(`参数引用 ${raw} 不合法，格式应为 {{ inputs.name }}`)
     }
-    return { scope: 'inputs', name: path[0] ?? '', raw }
+    return { scope: 'inputs', name, raw }
   }
-  if (path.length !== 2) {
+  const separator = name.indexOf('.')
+  const stepId = name.slice(0, separator)
+  if (separator < 0 || !SEGMENT_PATTERN.test(stepId) || separator === name.length - 1) {
     throw new TemplateError(`步骤引用 ${raw} 不合法，格式应为 {{ steps.stepId.outputName }}`)
   }
-  return { scope: 'steps', stepId: path[0] ?? '', name: path[1] ?? '', raw }
+  return { scope: 'steps', stepId, name: name.slice(separator + 1), raw }
 }
 
 function describeAvailable(keys: readonly string[]): string {

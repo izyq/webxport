@@ -212,6 +212,23 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     ).environment
     assert.deepEqual(environment.allowedOrigins, [fixture.base])
 
+    const createTool = async (slug?: string): Promise<string> => {
+      const { response } = await jsonCall(base, cookie, '/api/tools', 'POST', {
+        environmentId,
+        name: '测试工具标识',
+        slug,
+      })
+      assert.equal(response.status, 200, JSON.stringify(response.body))
+      return (response.body as { tool: { tool: { slug: string } } }).tool.tool.slug
+    }
+    assert.match(await createTool(), /^tool_[a-f0-9]{8}$/)
+    assert.equal(await createTool('A'), 'A')
+    assert.equal(await createTool('a'), 'a')
+    const maxLengthSlug = 'x'.repeat(128)
+    assert.equal(await createTool(maxLengthSlug), maxLengthSlug)
+    assert.equal(await createTool(maxLengthSlug), `${'x'.repeat(126)}_2`)
+    assert.equal(await createTool(maxLengthSlug), `${'x'.repeat(126)}_3`)
+
     const varsResponse = await jsonCall(
       base,
       cookie,
@@ -341,6 +358,7 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     const created = await jsonCall(base, cookie, '/api/tools/from-recording', 'POST', {
       environmentId,
       name: '订单导出',
+      slug: 'Orders-export.draft',
       exchangeIds: listed.map((item) => item.id),
     })
     assert.equal(created.response.status, 200)
@@ -358,8 +376,7 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
       }[]
     }
     const toolId = createdBody.tool.tool.id
-    const slug = createdBody.tool.tool.slug
-    assert.match(slug, /^[a-z][a-z0-9_]{1,63}$/)
+    assert.equal(createdBody.tool.tool.slug, 'Orders-export.draft')
     assert.ok(createdBody.envVars.includes('AUTHORIZATION'))
     assert.ok(createdBody.warnings.some((warning) => warning.includes('AUTHORIZATION')))
     assert.ok(
@@ -445,8 +462,24 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
       output: { kind: 'artifact', fromStep: 'step4', filename: 'orders.csv' },
     }
 
+    for (const [invalidSlug, message] of [
+      ['', /不能为空/],
+      [`${maxLengthSlug}x`, /128/],
+      ['中文', /只能包含/],
+      ['with space', /只能包含/],
+      ['line\n', /只能包含/],
+    ] as const) {
+      const invalid = await jsonCall(base, cookie, `/api/tools/${toolId}`, 'PUT', {
+        slug: invalidSlug,
+      })
+      assert.equal(invalid.response.status, 400)
+      assert.match(JSON.stringify(invalid.response.body), message)
+    }
+
+    const slug = '1.Orders-export_v2'
     const saved = await jsonCall(base, cookie, `/api/tools/${toolId}`, 'PUT', {
       name: '订单导出',
+      slug,
       description: '按状态查询订单并导出 CSV',
       draftSpec: spec,
     })
@@ -473,6 +506,13 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     const listedTool = toolList.tools.find((tool) => tool.name === slug)
     assert.ok(listedTool !== undefined, 'MCP 工具列表中应包含刚发布的工具')
     assert.equal(listedTool.inputSchema.required?.[0], 'status')
+
+    const wrongCase = await client.callTool({
+      name: slug.toLowerCase(),
+      arguments: { status: 'paid' },
+    })
+    assert.equal(wrongCase.isError, true)
+    assert.match(JSON.stringify(wrongCase.structuredContent), /TOOL_NOT_FOUND/)
 
     const callResult = await client.callTool({ name: slug, arguments: { status: 'paid' } })
     assert.notEqual(callResult.isError, true, JSON.stringify(callResult.content))

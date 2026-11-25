@@ -3,6 +3,7 @@ import {
   ExtractError,
   ResponseTooLargeError,
   RunTimeoutError,
+  ScriptError,
   TemplateError,
   ToolRunError,
   UpstreamHttpError,
@@ -13,7 +14,8 @@ import type { StepTrace } from './runner-types.js'
 import { extractValue, readJsonPath } from './extract.js'
 import { performRequest, type HttpPolicy, type HttpResponseData, type ResolvedHttpRequest } from './http.js'
 import { redactText, secretsFromEnv } from './redact.js'
-import type { FormFieldSpec, HttpStepSpec, JsonValue, PollStepSpec, ToolSpec } from './spec.js'
+import { runHttpScript, type ScriptEnvWrite } from './scripts.js'
+import type { FormFieldSpec, HttpStepSpec, JsonValue, PollStepSpec, ScriptPhase, ToolSpec } from './spec.js'
 import { validateInputs } from './spec.js'
 import {
   resolveTemplateString,
@@ -75,13 +77,16 @@ export interface RunToolOptions {
   readonly env: Readonly<Record<string, string>>
   readonly policy: HttpPolicy
   readonly deps: EngineDeps
+  readonly onEnvWrites?: (writes: readonly ScriptEnvWrite[]) => void | Promise<void>
 }
 
 interface StepRuntime {
   readonly spec: HttpStepSpec
-  readonly request: ResolvedHttpRequest
+  readonly originalRequest: ResolvedHttpRequest
+  request: ResolvedHttpRequest
   response: HttpResponseData | null
   extracted: Record<string, JsonValue>
+  pendingOutput: Record<string, JsonValue> | null
 }
 
 interface ResolvedBody {
@@ -236,22 +241,24 @@ function errorToWebxport(error: unknown, stepId: string | null): WebxportError {
 }
 
 async function requestWithRetry(
-  request: ResolvedHttpRequest,
+  prepare: () => Promise<{ request: ResolvedHttpRequest; output: Record<string, JsonValue> }>,
+  onSend: (request: ResolvedHttpRequest) => void,
   policy: HttpPolicy,
   deps: EngineDeps,
-): Promise<HttpResponseData> {
-  const attempts = request.method === 'GET' || request.method === 'HEAD' ? 3 : 1
-  let lastError: unknown = null
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+  deadline: number,
+): Promise<{ request: ResolvedHttpRequest; response: HttpResponseData; preOutput: Record<string, JsonValue> }> {
+  for (let attempt = 1; ; attempt += 1) {
+    let retry = false
     try {
+      const { request, output } = await prepare()
+      retry = attempt < 3 && (request.method === 'GET' || request.method === 'HEAD')
+      onSend(request)
       const response = await performRequest(request, policy)
-      if (response.status >= 500 && attempt < attempts) {
-        lastError = new ToolRunError(null, `上游返回 ${response.status}`, undefined)
-      } else {
-        return response
-      }
+      if (response.status < 500 || !retry) return { request, response, preOutput: output }
     } catch (error) {
       if (
+        !retry ||
+        error instanceof ScriptError ||
         error instanceof RunTimeoutError ||
         error instanceof UpstreamHttpError ||
         error instanceof ExtractError ||
@@ -260,25 +267,24 @@ async function requestWithRetry(
       ) {
         throw error
       }
-      lastError = error
-      if (attempt === attempts) break
     }
-    await deps.sleep(RETRY_BASE_DELAY_MS * attempt)
+    const remaining = deadline - deps.now()
+    if (remaining > 0) await deps.sleep(Math.min(RETRY_BASE_DELAY_MS * attempt, remaining))
   }
-  throw lastError instanceof WebxportError
-    ? lastError
-    : new ToolRunError(null, lastError instanceof Error ? lastError.message : '请求失败', lastError)
 }
 
 function runExtractors(
   step: HttpStepSpec,
   response: HttpResponseData,
+  scriptOutput: Readonly<Record<string, JsonValue>>,
 ): Record<string, JsonValue> {
   const extracted: Record<string, JsonValue> = {}
   for (const [name, extractor] of Object.entries(step.extract)) {
-    extracted[name] = extractValue(extractor, response, step.id, name)
+    if (!Object.hasOwn(scriptOutput, name)) {
+      extracted[name] = extractValue(extractor, response, step.id, name)
+    }
   }
-  return extracted
+  return { ...extracted, ...scriptOutput }
 }
 
 function toStepTemplateValues(
@@ -286,6 +292,76 @@ function toStepTemplateValues(
   extracted: Readonly<Record<string, JsonValue>>,
 ): StepTemplateValues {
   return { status, ...extracted }
+}
+
+interface StepExecution {
+  readonly options: RunToolOptions
+  readonly context: TemplateContext & {
+    readonly env: Record<string, string>
+    readonly steps: Record<string, StepTemplateValues>
+  }
+  readonly deadline: number
+  readonly secrets: Set<string>
+  readonly logs: string[]
+}
+
+async function runStepScript(
+  step: HttpStepSpec,
+  phase: ScriptPhase,
+  request: ResolvedHttpRequest,
+  response: HttpResponseData | null,
+  execution: StepExecution,
+  polling = false,
+) {
+  const code = step.scripts?.[phase]?.code
+  if (code === undefined) return { request, output: {} }
+  const { options, context, deadline, logs, secrets } = execution
+  const result = await runHttpScript({
+    stepId: step.id, phase, code, request, response, context, deadline, logs,
+    policy: options.policy, now: options.deps.now,
+  })
+  if (polling && !/^(GET|HEAD)$/.test(result.request.method)) {
+    throw new ScriptError(step.id, phase, '轮询请求的 method 必须是 GET 或 HEAD')
+  }
+  if (result.envWrites.length > 0) {
+    for (const { value } of result.envWrites) secrets.add(value)
+    try {
+      await options.onEnvWrites?.(result.envWrites)
+    } catch (error) {
+      throw new ScriptError(step.id, phase, '写回环境变量失败', error)
+    }
+    for (const { name, value } of result.envWrites) context.env[name] = value
+    if (options.deps.now() >= deadline) {
+      throw new RunTimeoutError(step.id, '写回环境变量后工具执行时间已用完')
+    }
+  }
+  return result
+}
+
+async function sendStep(
+  step: HttpStepSpec,
+  originalRequest: ResolvedHttpRequest,
+  execution: StepExecution,
+  polling: boolean,
+  onSend: (request: ResolvedHttpRequest) => void,
+) {
+  const { options, deadline } = execution
+  return requestWithRetry(async () => {
+    if (options.deps.now() >= deadline) {
+      throw new RunTimeoutError(step.id, '工具执行时间已用完')
+    }
+    const { request, output } = await runStepScript(step, 'pre', originalRequest, null, execution, polling)
+    const remaining = deadline - options.deps.now()
+    if (remaining <= 0) throw new RunTimeoutError(step.id, '工具执行时间已用完')
+    return {
+      request: {
+        ...request,
+        timeoutMs: Math.max(1, Math.min(STEP_TIMEOUT_MS, Math.ceil(remaining))),
+        ...(step.scripts?.post === undefined ? {} : { allowInvalidJson: true }),
+      },
+      output,
+    }
+  }, onSend, options.policy, options.deps, deadline)
 }
 
 function evaluateCondition(
@@ -424,6 +500,7 @@ function traceForHttp(
   extracted: Readonly<Record<string, JsonValue>>,
   durationMs: number,
   error: string | null,
+  scriptLogs: readonly string[],
 ): StepTrace {
   return {
     stepId: step.id,
@@ -436,6 +513,7 @@ function traceForHttp(
     extracted,
     pollAttempts: null,
     error,
+    ...(scriptLogs.length === 0 ? {} : { scriptLogs }),
   }
 }
 
@@ -446,7 +524,7 @@ function traceForHttp(
  */
 export async function executeTool(options: RunToolOptions): Promise<ToolRunResult> {
   const startedAt = options.deps.now()
-  const secrets = secretsFromEnv(options.env)
+  const secrets = new Set(secretsFromEnv(options.env))
   const traces: StepTrace[] = []
   const deadline = startedAt + options.spec.timeoutMs
   let inputs: Record<string, JsonValue>
@@ -462,13 +540,14 @@ export async function executeTool(options: RunToolOptions): Promise<ToolRunResul
     }
   }
 
-  const context: TemplateContext = {
-    inputs,
-    env: options.env,
-    steps: {},
-  }
   const stepValues: Record<string, StepTemplateValues> = {}
+  const context: StepExecution['context'] = {
+    inputs,
+    env: Object.assign(Object.create(null) as Record<string, string>, options.env),
+    steps: stepValues,
+  }
   const runtimes = new Map<string, StepRuntime>()
+  const pollSources = new Set(options.spec.steps.flatMap((step) => step.kind === 'poll' ? [step.sourceStepId] : []))
 
   for (const step of options.spec.steps) {
     if (options.deps.now() >= deadline) {
@@ -481,39 +560,48 @@ export async function executeTool(options: RunToolOptions): Promise<ToolRunResul
     }
 
     if (step.kind === 'http') {
-      let request: ResolvedHttpRequest | null = null
+      let sent: ResolvedHttpRequest | null = null
       let response: HttpResponseData | null = null
       const stepStartedAt = options.deps.now()
+      const logs: string[] = []
+      const execution = { options, context, deadline, secrets, logs }
+      const polling = pollSources.has(step.id)
+      const deferScripts = polling && step.scripts !== undefined
       try {
-        request = resolveRequest(
-          step,
-          { ...context, steps: stepValues },
-          Math.max(1000, Math.min(STEP_TIMEOUT_MS, deadline - options.deps.now())),
-        )
-        response = await requestWithRetry(request, options.policy, options.deps)
+        const originalRequest = resolveRequest(step, context, STEP_TIMEOUT_MS)
+        const attempt = await sendStep(step, originalRequest, execution, polling, (request) => {
+          sent = request
+        })
+        const { request } = attempt
+        response = attempt.response
+        const post = deferScripts ? null : await runStepScript(step, 'post', request, response, execution)
         if (!isAcceptedStatus(response.status, step.acceptStatus)) {
           throw new UpstreamHttpError(
             step.id,
             response.status,
-            responseExcerpt(response, secrets),
+            responseExcerpt(response, [...secrets]),
           )
         }
-        const extracted = runExtractors(step, response)
-        stepValues[step.id] = toStepTemplateValues(response.status, extracted)
-        runtimes.set(step.id, { spec: step, request, response, extracted })
+        const extracted = deferScripts ? {} : runExtractors(step, response, { ...attempt.preOutput, ...post?.output })
+        if (!deferScripts) stepValues[step.id] = toStepTemplateValues(response.status, extracted)
+        runtimes.set(step.id, {
+          spec: step, originalRequest, request, response, extracted,
+          pendingOutput: deferScripts ? attempt.preOutput : null,
+        })
         traces.push(
-          traceForHttp(step, request, response, extracted, options.deps.now() - stepStartedAt, null),
+          traceForHttp(step, request, response, extracted, options.deps.now() - stepStartedAt, null, logs),
         )
       } catch (error) {
         const failure = errorToWebxport(error, step.id)
         traces.push(
           traceForHttp(
             step,
-            request,
+            sent,
             response,
             {},
             options.deps.now() - stepStartedAt,
             failure.message,
+            logs,
           ),
         )
         return {
@@ -536,27 +624,8 @@ export async function executeTool(options: RunToolOptions): Promise<ToolRunResul
         durationMs: options.deps.now() - startedAt,
       }
     }
-    const pollResult = await runPoll(step, source, options, deadline, secrets, stepValues)
-    if (!pollResult.ok) {
-      traces.push({
-        stepId: step.id,
-        kind: 'poll',
-        method: source.request.method,
-        url: source.request.url,
-        status: pollResult.status,
-        durationMs: options.deps.now() - pollStartedAt,
-        responseBytes: pollResult.responseBytes,
-        extracted: {},
-        pollAttempts: pollResult.attempts,
-        error: pollResult.error.message,
-      })
-      return {
-        ok: false,
-        error: pollResult.error,
-        steps: traces,
-        durationMs: options.deps.now() - startedAt,
-      }
-    }
+    const logs: string[] = []
+    const pollResult = await runPoll(step, source, { options, context, deadline, secrets, logs })
     traces.push({
       stepId: step.id,
       kind: 'poll',
@@ -565,10 +634,14 @@ export async function executeTool(options: RunToolOptions): Promise<ToolRunResul
       status: pollResult.status,
       durationMs: options.deps.now() - pollStartedAt,
       responseBytes: pollResult.responseBytes,
-      extracted: source.extracted,
+      extracted: pollResult.error === null ? source.extracted : {},
       pollAttempts: pollResult.attempts,
-      error: null,
+      error: pollResult.error?.message ?? null,
+      ...(logs.length === 0 ? {} : { scriptLogs: logs }),
     })
+    if (pollResult.error !== null) {
+      return { ok: false, error: pollResult.error, steps: traces, durationMs: options.deps.now() - startedAt }
+    }
   }
 
   try {
@@ -594,112 +667,68 @@ export async function executeTool(options: RunToolOptions): Promise<ToolRunResul
   }
 }
 
-type PollResult =
-  | {
-      readonly ok: true
-      readonly error: null
-      readonly attempts: number
-      readonly status: number
-      readonly responseBytes: number
-    }
-  | {
-      readonly ok: false
-      readonly error: WebxportError
-      readonly attempts: number
-      readonly status: number | null
-      readonly responseBytes: number
-    }
+interface PollResult {
+  readonly error: WebxportError | null
+  readonly attempts: number
+  readonly status: number | null
+  readonly responseBytes: number
+}
 
 async function runPoll(
   step: PollStepSpec,
   source: StepRuntime,
-  options: RunToolOptions,
-  deadline: number,
-  secrets: readonly string[],
-  stepValues: Record<string, StepTemplateValues>,
+  execution: StepExecution,
 ): Promise<PollResult> {
-  const pollDeadline = Math.min(deadline, options.deps.now() + step.timeoutMs)
+  const { options, context, secrets } = execution
+  const deadline = Math.min(execution.deadline, options.deps.now() + step.timeoutMs)
+  const pollExecution = { ...execution, deadline }
   let attempts = 0
-  let lastStatus: number | null = null
-  let lastBytes = 0
+  let lastResponse: HttpResponseData | null = null
+  let initial = source.pendingOutput !== null && source.response !== null
+    ? { response: source.response, preOutput: source.pendingOutput }
+    : null
+  source.pendingOutput = null
+  const result = (error: WebxportError | null): PollResult => ({
+    error,
+    attempts,
+    status: lastResponse?.status ?? null,
+    responseBytes: lastResponse?.body.length ?? 0,
+  })
 
-  for (;;) {
-    if (options.deps.now() >= pollDeadline) {
-      return {
-        ok: false,
-        error: new RunTimeoutError(step.id, `轮询步骤 ${step.id} 在 ${step.timeoutMs}ms 内未满足条件`),
-        attempts,
-        status: lastStatus,
-        responseBytes: lastBytes,
+  try {
+    for (;;) {
+      if (options.deps.now() >= deadline) {
+        throw new RunTimeoutError(step.id, `轮询步骤 ${step.id} 在 ${step.timeoutMs}ms 内未满足条件`)
       }
-    }
-    attempts += 1
-    let response: HttpResponseData
-    try {
-      const pollRequest: ResolvedHttpRequest = {
-        ...source.request,
-        timeoutMs: Math.max(1000, Math.min(STEP_TIMEOUT_MS, pollDeadline - options.deps.now())),
+      let candidate = initial
+      initial = null
+      if (candidate === null) {
+        attempts += 1
+        candidate = await sendStep(source.spec, source.originalRequest, pollExecution, true, (request) => {
+          source.request = request
+        })
       }
-      response = await requestWithRetry(pollRequest, options.policy, options.deps)
-    } catch (error) {
-      return {
-        ok: false,
-        error: errorToWebxport(error, step.id),
-        attempts,
-        status: lastStatus,
-        responseBytes: lastBytes,
+      const { response, preOutput } = candidate
+      lastResponse = response
+      if (!isAcceptedStatus(response.status, source.spec.acceptStatus)) {
+        throw new UpstreamHttpError(source.spec.id, response.status, responseExcerpt(response, [...secrets]))
       }
-    }
-    lastStatus = response.status
-    lastBytes = response.body.length
-    if (!isAcceptedStatus(response.status, source.spec.acceptStatus)) {
-      return {
-        ok: false,
-        error: new UpstreamHttpError(source.spec.id, response.status, responseExcerpt(response, secrets)),
-        attempts,
-        status: response.status,
-        responseBytes: response.body.length,
-      }
-    }
-
-    try {
-      const failed =
-        step.failIf !== undefined && evaluateCondition(response, step.failIf, step.id)
-      if (failed) {
-        return {
-          ok: false,
-          error: new ToolRunError(step.id, `轮询步骤 ${step.id} 命中失败条件 ${step.failIf?.path ?? ''}`, undefined),
-          attempts,
-          status: response.status,
-          responseBytes: response.body.length,
-        }
+      if (step.failIf !== undefined && evaluateCondition(response, step.failIf, step.id)) {
+        throw new ToolRunError(step.id, `轮询步骤 ${step.id} 命中失败条件 ${step.failIf.path}`, undefined)
       }
       if (evaluateCondition(response, step.until, step.id)) {
-        const extracted = runExtractors(source.spec, response)
+        const post = await runStepScript(source.spec, 'post', source.request, response, pollExecution)
+        const extracted = runExtractors(source.spec, response, { ...preOutput, ...post.output })
         source.response = response
         source.extracted = extracted
-        stepValues[source.spec.id] = toStepTemplateValues(response.status, extracted)
-        return {
-          ok: true,
-          error: null,
-          attempts,
-          status: response.status,
-          responseBytes: response.body.length,
-        }
+        context.steps[source.spec.id] = toStepTemplateValues(response.status, extracted)
+        return result(null)
       }
-    } catch (error) {
-      return {
-        ok: false,
-        error: errorToWebxport(error, step.id),
-        attempts,
-        status: response.status,
-        responseBytes: response.body.length,
-      }
+      const remaining = deadline - options.deps.now()
+      if (remaining > 0) await options.deps.sleep(Math.min(step.intervalMs, remaining))
     }
-
-    const remaining = pollDeadline - options.deps.now()
-    if (remaining <= 0) continue
-    await options.deps.sleep(Math.min(step.intervalMs, remaining))
+  } catch (error) {
+    return result(errorToWebxport(error, step.id))
   }
 }
 

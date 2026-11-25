@@ -85,6 +85,10 @@ export type Extractor =
   | { readonly from: 'header'; readonly name: string }
   | { readonly from: 'status' }
 
+export type ScriptPhase = 'pre' | 'post'
+export type HttpStepScripts = Readonly<Partial<Record<ScriptPhase, { readonly code: string }>>>
+export const MAX_SCRIPT_CODE_BYTES = 64 * 1024
+
 export interface HttpStepSpec {
   readonly kind: 'http'
   readonly id: string
@@ -93,6 +97,7 @@ export interface HttpStepSpec {
   readonly request: HttpRequestSpec
   readonly extract: Readonly<Record<string, Extractor>>
   readonly acceptStatus?: readonly number[]
+  readonly scripts?: HttpStepScripts
 }
 
 export interface PollStepSpec {
@@ -118,8 +123,8 @@ export type ToolOutputSpec =
   | { readonly kind: 'artifact'; readonly fromStep: string; readonly filename?: string }
 
 export interface ToolSpec {
-  /** v1 是旧格式；v2 增加结构化 URL、编码链和 encoded body。 */
-  readonly version: 1 | 2
+  /** v2 增加结构化 URL 和编码链，v3 增加 HTTP 步骤脚本。 */
+  readonly version: 1 | 2 | 3
   readonly environmentId: string
   readonly timeoutMs: number
   readonly inputSchema: InputSchemaSpec
@@ -157,6 +162,10 @@ const INPUT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const STEP_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
 const EXTRACT_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/
+
+export function isSupportedHttpMethod(method: string): boolean {
+  return /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method)
+}
 
 const inputPropertySchema = z
   .object({
@@ -252,6 +261,13 @@ const extractorSchema = z.discriminatedUnion('from', [
   z.object({ from: z.literal('status') }).strict(),
 ])
 
+const scriptSchema = z.object({
+  code: z.string().refine(
+    (code) => new TextEncoder().encode(code).length <= MAX_SCRIPT_CODE_BYTES,
+    '脚本代码超过 64 KB',
+  ),
+}).strict()
+
 const httpStepSchema = z
   .object({
     kind: z.literal('http'),
@@ -260,6 +276,7 @@ const httpStepSchema = z
     request: httpRequestSchema,
     extract: z.record(extractorSchema),
     acceptStatus: z.array(z.number().int().min(100).max(599)).min(1).optional(),
+    scripts: z.object({ pre: scriptSchema.optional(), post: scriptSchema.optional() }).strict().optional(),
   })
   .strict()
 
@@ -297,7 +314,7 @@ const outputSchema = z.discriminatedUnion('kind', [
 
 const toolSpecSchema = z
   .object({
-    version: z.union([z.literal(1), z.literal(2)]),
+    version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
     environmentId: z.string().min(1),
     timeoutMs: z.number().int().min(1000).max(300000),
     inputSchema: inputSchemaSpecSchema,
@@ -416,7 +433,7 @@ function validateCodecValue(
 function validateUrl(
   url: UrlSpec,
   stepId: string,
-  version: 1 | 2,
+  version: ToolSpec['version'],
   issues: string[],
 ): void {
   if (typeof url === 'string') {
@@ -448,7 +465,7 @@ function validateUrl(
 function validateBody(
   body: RequestBodySpec,
   stepId: string,
-  version: 1 | 2,
+  version: ToolSpec['version'],
   issues: string[],
 ): void {
   if (body.kind === 'json') {
@@ -593,8 +610,11 @@ export function validateToolSpec(spec: ToolSpec): string[] {
     if (step.kind === 'http') {
       validateHeaders(step.request.headers, step.id, issues)
       const method = step.request.method.toUpperCase()
-      if (!/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(method)) {
+      if (!isSupportedHttpMethod(method)) {
         issues.push(`步骤 ${step.id} 的 method ${step.request.method} 不受支持`)
+      }
+      if (step.scripts !== undefined && spec.version !== 3) {
+        issues.push(`步骤 ${step.id} 的 scripts 需要 spec v3`)
       }
       validateUrl(step.request.url, step.id, spec.version, issues)
       if (step.request.body !== null) {
@@ -621,7 +641,11 @@ export function validateToolSpec(spec: ToolSpec): string[] {
           const stepExtracts = extractsByStep.get(ref.stepId)
           if (stepExtracts === undefined) {
             issues.push(`步骤 ${step.id} 引用了不存在或尚未执行的步骤 ${ref.stepId}`)
-          } else if (ref.name !== 'status' && !stepExtracts.has(ref.name)) {
+          } else if (
+            httpSteps.get(ref.stepId)?.scripts === undefined &&
+            ref.name !== 'status' &&
+            !stepExtracts.has(ref.name)
+          ) {
             issues.push(`步骤 ${step.id} 引用了步骤 ${ref.stepId} 未声明的输出 ${ref.name}`)
           }
         }

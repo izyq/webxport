@@ -3,6 +3,8 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { parseToolSpec, type JsonValue, type ToolSpec } from '@webxport/core'
 import { badRequest, conflict, notFound } from '../api-errors.js'
+import { generateHttpScript } from '../ai/script-generation.js'
+import { requireAiCredentials } from '../ai/settings.js'
 import { requireSession } from '../auth.js'
 import {
   many,
@@ -23,16 +25,15 @@ import {
   type BindingSuggestion,
   type ExchangeInput,
 } from '../tool-builder.js'
+import { deriveSlug, toolSlugSchema, uniqueSlug } from '../tool-slug.js'
 import { parseBody } from '../validate.js'
-
-const SLUG_PATTERN = /^[a-z][a-z0-9_]{1,63}$/
 
 const createToolSchema = z
   .object({
     environmentId: z.string().min(1),
     name: z.string().min(1).max(100),
     description: z.string().max(2000).optional(),
-    slug: z.string().regex(SLUG_PATTERN).optional(),
+    slug: toolSlugSchema.optional(),
   })
   .strict()
 
@@ -41,7 +42,7 @@ const fromRecordingSchema = z
     environmentId: z.string().min(1),
     name: z.string().min(1).max(100),
     description: z.string().max(2000).optional(),
-    slug: z.string().regex(SLUG_PATTERN).optional(),
+    slug: toolSlugSchema.optional(),
     exchangeIds: z.array(z.string().min(1)).min(1).max(50),
   })
   .strict()
@@ -50,7 +51,7 @@ const updateToolSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     description: z.string().max(2000).optional(),
-    slug: z.string().regex(SLUG_PATTERN).optional(),
+    slug: toolSlugSchema.optional(),
     draftSpec: z.unknown().optional(),
   })
   .strict()
@@ -62,36 +63,15 @@ const testSchema = z
   })
   .strict()
 
+const generateScriptSchema = z.object({
+  stepId: z.string().min(1),
+  phase: z.enum(['pre', 'post']),
+  requirement: z.string().trim().min(1),
+  spec: z.unknown(),
+}).strict()
+
 interface ToolListRow extends ToolRow {
   environment_name: string
-}
-
-function deriveSlug(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-  if (base.length === 0) {
-    return `tool_${randomUUID().replace(/-/g, '').slice(0, 8)}`
-  }
-  const slug = /^[a-z]/.test(base) ? base : `tool_${base}`
-  return slug.slice(0, 50)
-}
-
-function uniqueSlug(db: RouteDeps['db'], desired: string): string {
-  let candidate = desired
-  let index = 2
-  while (
-    one<{ id: string }>(db, 'SELECT id FROM tools WHERE slug = @slug', { slug: candidate }) !==
-    undefined
-  ) {
-    candidate = `${desired}_${index}`
-    index += 1
-    if (candidate.length > 64) {
-      candidate = `${desired.slice(0, 55)}_${index}`
-    }
-  }
-  return candidate
 }
 
 function getTool(db: RouteDeps['db'], id: string, userId: string): ToolRow {
@@ -155,6 +135,7 @@ function loadExchangeInputs(
   userId: string,
   environmentId: string,
   ids: readonly string[],
+  options?: { readonly ignoreMissing: boolean },
 ): ExchangeInput[] {
   const inputs: ExchangeInput[] = []
   for (const id of ids) {
@@ -165,7 +146,10 @@ function loadExchangeInputs(
        WHERE e.id = @id`,
       { id },
     )
-    if (row === undefined) throw notFound(`请求 ${id} 不存在`)
+    if (row === undefined) {
+      if (options?.ignoreMissing) continue
+      throw notFound(`请求 ${id} 不存在`)
+    }
     if (row.recording_user_id !== userId || row.recording_environment_id !== environmentId) {
       throw badRequest(`请求 ${id} 不属于当前环境`)
     }
@@ -186,25 +170,33 @@ function loadExchangeInputs(
   return inputs.sort((left, right) => left.seq - right.seq)
 }
 
-function envVarNamesIn(spec: ToolSpec): string[] {
-  const serialized = JSON.stringify(spec)
-  const names = new Set<string>()
-  for (const match of serialized.matchAll(/\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) {
-    names.add(match[1] ?? '')
-  }
-  names.delete('')
-  return [...names]
-}
-
 function ensureEnvVarsExist(deps: RouteDeps, environmentId: string, spec: ToolSpec): void {
   const existing = new Set(
     many<EnvVarRow>(deps.db, 'SELECT * FROM env_vars WHERE environment_id = @id', {
       id: environmentId,
     }).map((row) => row.name),
   )
-  const missing = envVarNamesIn(spec).filter((name) => !existing.has(name))
-  if (missing.length > 0) {
-    throw badRequest(`以下环境变量尚未在环境中定义：${missing.join('、')}`)
+  const pollSources = new Set(spec.steps.flatMap((step) => step.kind === 'poll' ? [step.sourceStepId] : []))
+  const deferredPosts = new Set<string>()
+  const missing = new Set<string>()
+  for (const step of spec.steps) {
+    if (step.kind === 'poll') {
+      if (deferredPosts.has(step.sourceStepId)) break
+      continue
+    }
+    for (const match of JSON.stringify(step.request).matchAll(/\{\{\s*env\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)) {
+      const name = match[1]
+      if (name !== undefined && !existing.has(name)) missing.add(name)
+    }
+    // 当前请求在 pre 前解析；可由前序脚本创建的变量到运行时再检查。
+    if (step.scripts?.pre !== undefined) break
+    if (step.scripts?.post !== undefined) {
+      if (!pollSources.has(step.id)) break
+      deferredPosts.add(step.id)
+    }
+  }
+  if (missing.size > 0) {
+    throw badRequest(`以下环境变量尚未在环境中定义：${[...missing].join('、')}`)
   }
 }
 
@@ -411,6 +403,28 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
       apiKeyId: null,
     })
     return { result }
+  })
+
+  app.post('/api/tools/:id/scripts/generate', async (request) => {
+    const { user } = requireSession(request.auth)
+    const { id } = request.params as { id: string }
+    const tool = getTool(deps.db, id, user.id)
+    const environment = getEnvironment(deps.db, tool.environment_id, user.id)
+    const body = parseBody(generateScriptSchema, request.body)
+    const spec = parseToolSpec(body.spec)
+    if (spec.environmentId !== environment.id) {
+      throw badRequest('工具定义里的 environmentId 与环境不一致')
+    }
+    const step = spec.steps.find((item) => item.id === body.stepId)
+    if (step?.kind !== 'http') throw badRequest('请选择工具定义中的 HTTP 步骤')
+    const credentials = requireAiCredentials(deps.db, deps.config)
+    const envVarNames = many<{ name: string }>(
+      deps.db, 'SELECT name FROM env_vars WHERE environment_id = @id ORDER BY name', { id: environment.id },
+    ).map(({ name }) => name)
+    const exchange = step.sourceExchangeId === undefined
+      ? undefined
+      : loadExchangeInputs(deps, user.id, environment.id, [step.sourceExchangeId], { ignoreMissing: true })[0]
+    return generateHttpScript(credentials, { step, phase: body.phase, requirement: body.requirement, envVarNames, exchange })
   })
 
   app.post('/api/tools/:id/publish', async (request) => {
