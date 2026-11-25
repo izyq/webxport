@@ -651,6 +651,10 @@ export class BrowserManager {
     if (this.sessionConfigured) return
     this.sessionConfigured = true
     const targetSession: Session = session.fromPartition(PARTITION)
+    const [chromiumMajor] = process.versions.chrome.split('.')
+    targetSession.setUserAgent(
+      `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromiumMajor}.0.0.0 Safari/537.36`,
+    )
     targetSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
       callback(false)
     })
