@@ -216,6 +216,196 @@
         font-family: "SFMono-Regular", Menlo, Consolas, monospace;
         font-size: 11px;
       }
+      @media (max-width: 720px) {
+        .toolbar {
+          gap: 6px;
+          padding: 0 8px;
+        }
+        .record-meta {
+          min-width: 0;
+        }
+        .record-meta:empty,
+        .scheme {
+          display: none;
+        }
+      }
+      .bookmark-toggle {
+        flex: none;
+        font-size: 17px;
+        margin-right: -6px;
+      }
+      .bookmark-toggle[aria-pressed="true"] {
+        color: #edc56d;
+      }
+      .bookmark-button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .bookmark-button[aria-expanded="true"] {
+        background: #29362a;
+        border-color: #43543e;
+        color: #e4edd7;
+      }
+      .bookmark-icon {
+        display: inline-grid;
+        flex: none;
+        place-items: center;
+        width: 14px;
+        height: 15px;
+      }
+      .bookmark-icon::before {
+        content: "";
+        width: 9px;
+        height: 12px;
+        background: currentColor;
+        clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 73%, 0 100%);
+      }
+      .browser-content {
+        position: fixed;
+        inset: 88px 0 0;
+        display: flex;
+      }
+      .browser-page {
+        flex: 1;
+        min-width: 0;
+        overflow: auto;
+      }
+      .bookmark-sidebar {
+        display: flex;
+        flex: 0 0 min(320px, 50%);
+        flex-direction: column;
+        min-width: 0;
+        background: linear-gradient(165deg, #222c22 0, #181e18 180px);
+        border-left: 1px solid #354235;
+      }
+      .bookmark-sidebar[hidden] {
+        display: none;
+      }
+      .bookmark-header {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 18px 16px 16px;
+        border-bottom: 1px solid #313b30;
+      }
+      .bookmark-header .bookmark-icon {
+        width: 36px;
+        height: 36px;
+        border: 1px solid #44563d;
+        border-radius: 10px;
+        background: #303f2d;
+        color: #c3d9a9;
+      }
+      .bookmark-header .bookmark-icon::before {
+        width: 12px;
+        height: 16px;
+      }
+      .bookmark-heading {
+        flex: 1;
+        min-width: 0;
+      }
+      .bookmark-heading h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 650;
+      }
+      .bookmark-heading p {
+        margin: 4px 0 0;
+        color: #a3afa0;
+        font-size: 11px;
+      }
+      .bookmark-close,
+      .bookmark-remove {
+        flex: none;
+        font-size: 18px;
+        color: #a3afa0;
+      }
+      .bookmark-close:hover,
+      .bookmark-remove:hover {
+        color: var(--text);
+      }
+      .bookmark-list {
+        min-height: 0;
+        margin: 0;
+        padding: 10px;
+        list-style: none;
+        overflow: auto;
+        scrollbar-color: #465345 transparent;
+      }
+      .bookmark-row {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 3px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+      }
+      .bookmark-row + .bookmark-row {
+        margin-top: 3px;
+      }
+      .bookmark-row:hover,
+      .bookmark-row:focus-within {
+        background: #222b22;
+      }
+      .bookmark-row:has([aria-current="page"]) {
+        background: #283528;
+        border-color: #3d5139;
+      }
+      .bookmark-link {
+        display: grid;
+        flex: 1;
+        min-width: 0;
+        gap: 4px;
+        padding: 8px 9px;
+        border: 0;
+        border-radius: 5px;
+        background: transparent;
+        color: var(--text);
+        text-align: left;
+        cursor: pointer;
+      }
+      .bookmark-title,
+      .bookmark-site {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .bookmark-title {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .bookmark-site {
+        color: #a3afa0;
+        font-size: 11px;
+      }
+      .bookmark-sidebar button:focus-visible,
+      .bookmark-button:focus-visible {
+        outline: 2px solid #b9d39e;
+        outline-offset: -2px;
+      }
+      .bookmark-empty {
+        margin: 36px 16px 0;
+        padding: 23px 12px;
+        border: 1px dashed #3a4938;
+        border-radius: 10px;
+        text-align: center;
+      }
+      .bookmark-empty-star {
+        color: #c3d9a9;
+        font-size: 23px;
+        line-height: 1;
+      }
+      .bookmark-empty h3 {
+        margin: 11px 0 0;
+        font-size: 13px;
+      }
+      .bookmark-empty p {
+        margin: 7px 0 0;
+        color: #a3afa0;
+        font-size: 11px;
+        line-height: 1.6;
+      }
       .navigation-error {
         max-width: 550px;
         margin: clamp(32px, 12vh, 110px) auto 0;
@@ -413,18 +603,45 @@
         <div class="address-wrap">
           <span class="scheme" id="scheme"></span>
           <input class="address" id="address" spellcheck="false" autocomplete="off" />
+          <button class="nav-btn bookmark-toggle" id="bookmark-toggle" type="button"
+            aria-label="收藏当前网页" aria-pressed="false" title="收藏当前网页" disabled>☆</button>
         </div>
+        <button class="workbench bookmark-button" id="bookmarks" type="button"
+          aria-controls="bookmark-sidebar" aria-expanded="false">
+          <span class="bookmark-icon" aria-hidden="true"></span>收藏夹
+        </button>
         <button class="workbench" id="workbench">工作台</button>
       </div>
     </div>
 
-    <section class="navigation-error" id="navigation-error" role="alert" hidden>
-      <h1>无法打开网页</h1>
-      <p id="navigation-error-message"></p>
-      <p id="navigation-error-url"></p>
-      <code id="navigation-error-code"></code>
-      <button class="workbench" id="navigation-retry" type="button">重试</button>
-    </section>
+    <div class="browser-content">
+      <div class="browser-page">
+        <section class="navigation-error" id="navigation-error" role="alert" hidden>
+          <h1>无法打开网页</h1>
+          <p id="navigation-error-message"></p>
+          <p id="navigation-error-url"></p>
+          <code id="navigation-error-code"></code>
+          <button class="workbench" id="navigation-retry" type="button">重试</button>
+        </section>
+      </div>
+      <aside class="bookmark-sidebar" id="bookmark-sidebar" aria-labelledby="bookmark-heading" hidden>
+        <div class="bookmark-header">
+          <span class="bookmark-icon" aria-hidden="true"></span>
+          <div class="bookmark-heading">
+            <h2 id="bookmark-heading">收藏夹</h2>
+            <p id="bookmark-count" aria-live="polite"></p>
+          </div>
+          <button class="nav-btn bookmark-close" id="bookmark-close" type="button"
+            aria-label="收起收藏夹" title="收起收藏夹">×</button>
+        </div>
+        <ul class="bookmark-list" id="bookmark-list" aria-label="已收藏的网页"></ul>
+        <div class="bookmark-empty" id="bookmark-empty" hidden>
+          <span class="bookmark-empty-star" aria-hidden="true">☆</span>
+          <h3>暂无收藏</h3>
+          <p>点击地址栏里的星标，收藏当前网页。</p>
+        </div>
+      </aside>
+    </div>
 
     <div class="download" id="download" style="display: none"></div>
 

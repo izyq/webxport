@@ -1,11 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { BrowserWindow, WebContentsView, session, type Session } from 'electron'
+import { readBookmarks, writeBookmarks, type Bookmark } from './bookmark-store.js'
 import { CaptureSession, type CaptureSink } from './capture.js'
 import { RecordingBuffer } from './recording-buffer.js'
 import type { ExchangePayload } from './uploader.js'
 
 export const BROWSER_CHROME_HEIGHT = 88
+// 与 browser.html 的 .bookmark-sidebar 宽度保持一致，给 WebContentsView 留出侧栏空间。
+const BOOKMARK_SIDEBAR_WIDTH = 320
+const BOOKMARK_SIDEBAR_FRACTION = 0.5
 const PARTITION = 'persist:webxport-browser'
 const UPLOAD_BATCH_ITEMS = 20
 const UPLOAD_BATCH_BASE64 = 40 * 1024 * 1024
@@ -48,6 +52,8 @@ export interface BrowserState {
     canGoForward: boolean
   }[]
   activeTabId: string | null
+  activeBookmark: { url: string; saved: boolean } | null
+  bookmarkSidebar: { open: boolean; bookmarks: readonly Bookmark[] }
   recording: BrowserRecordingState
   download: { filename: string; state: string } | null
 }
@@ -113,6 +119,8 @@ export class BrowserManager {
   private window: BrowserWindow | null = null
   private tabs: BrowserTab[] = []
   private activeTabId: string | null = null
+  private bookmarks: Bookmark[] = []
+  private bookmarkSidebarOpen = false
   private captures = new Map<string, CaptureSession>()
   private buffer: RecordingBuffer | null = null
   private recording: BrowserRecordingState = { ...IDLE_RECORDING }
@@ -135,6 +143,7 @@ export class BrowserManager {
       this.window?.focus()
       return { ok: true }
     }
+    this.bookmarks = readBookmarks()
     const window = new BrowserWindow({
       width: 1320,
       height: 880,
@@ -162,6 +171,7 @@ export class BrowserManager {
   }
 
   state(): BrowserState {
+    const bookmarkTab = this.activeBookmarkTab()
     return {
       tabs: this.tabs.map((tab) => ({
         id: tab.id,
@@ -178,6 +188,11 @@ export class BrowserManager {
           : tab.view.webContents.navigationHistory.canGoForward(),
       })),
       activeTabId: this.activeTabId,
+      activeBookmark: bookmarkTab === null ? null : {
+        url: bookmarkTab.url,
+        saved: this.bookmarks.some((bookmark) => bookmark.url === bookmarkTab.url),
+      },
+      bookmarkSidebar: { open: this.bookmarkSidebarOpen, bookmarks: this.bookmarks },
       recording: { ...this.recording, environments: [...this.recording.environments] },
       download: this.download,
     }
@@ -261,6 +276,39 @@ export class BrowserManager {
     } else {
       contents.reload()
     }
+  }
+
+  toggleBookmark(url: string): { ok: boolean; message?: string } {
+    const tab = this.activeBookmarkTab()
+    if (tab === null || tab.url !== url) return { ok: false, message: '请等待网页加载完成' }
+
+    if (this.bookmarks.some((bookmark) => bookmark.url === url)) return this.removeBookmark(url)
+    const title = tab.view.webContents.getTitle().trim() || url
+    return this.saveBookmarks([{ url, title }, ...this.bookmarks])
+  }
+
+  removeBookmark(url: string): { ok: boolean; message?: string } {
+    const next = this.bookmarks.filter((bookmark) => bookmark.url !== url)
+    if (next.length === this.bookmarks.length) return { ok: true }
+    return this.saveBookmarks(next)
+  }
+
+  setBookmarkSidebarOpen(open: boolean): void {
+    this.bookmarkSidebarOpen = open
+    this.layout()
+    this.broadcast()
+  }
+
+  private saveBookmarks(next: Bookmark[]): { ok: boolean; message?: string } {
+    try {
+      writeBookmarks(next)
+    } catch (error) {
+      console.error('[webxport] 保存收藏夹失败', error)
+      return { ok: false, message: '保存收藏夹失败' }
+    }
+    this.bookmarks = next
+    this.broadcast()
+    return { ok: true }
   }
 
   async startRecording(): Promise<{ ok: boolean; message?: string }> {
@@ -506,6 +554,15 @@ export class BrowserManager {
     return this.tabs.find((tab) => tab.id === this.activeTabId) ?? null
   }
 
+  private activeBookmarkTab(): BrowserTab | null {
+    const tab = this.activeTab()
+    if (
+      tab === null || tab.view.webContents.isDestroyed() || tab.loading ||
+      tab.navigationError !== null || httpOrigin(tab.url) === null
+    ) return null
+    return tab
+  }
+
   private async createTab(url: string, activate: boolean): Promise<BrowserTab> {
     if (this.window === null) {
       throw new Error('浏览器窗口不存在')
@@ -603,12 +660,15 @@ export class BrowserManager {
     const size = this.window.getContentSize()
     const width = size[0] ?? 0
     const height = size[1] ?? 0
+    const sidebarWidth = this.bookmarkSidebarOpen
+      ? Math.ceil(Math.min(BOOKMARK_SIDEBAR_WIDTH, width * BOOKMARK_SIDEBAR_FRACTION))
+      : 0
     for (const tab of this.tabs) {
       if (tab.view.webContents.isDestroyed()) continue
       tab.view.setBounds({
         x: 0,
         y: BROWSER_CHROME_HEIGHT,
-        width,
+        width: width - sidebarWidth,
         height: Math.max(0, height - BROWSER_CHROME_HEIGHT),
       })
       tab.view.setVisible(tab.id === this.activeTabId && !this.viewsHidden && tab.navigationError === null)
@@ -720,6 +780,7 @@ export class BrowserManager {
     this.buffer = null
     this.recording = { ...IDLE_RECORDING }
     this.viewsHidden = false
+    this.bookmarkSidebarOpen = false
     this.window = null
     if (this.broadcastTimer !== null) {
       clearTimeout(this.broadcastTimer)

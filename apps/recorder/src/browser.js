@@ -7,6 +7,13 @@ const scheme = $('scheme')
 const back = $('back')
 const forward = $('forward')
 const reload = $('reload')
+const bookmarkToggle = $('bookmark-toggle')
+const bookmarks = $('bookmarks')
+const bookmarkSidebar = $('bookmark-sidebar')
+const bookmarkClose = $('bookmark-close')
+const bookmarkCount = $('bookmark-count')
+const bookmarkList = $('bookmark-list')
+const bookmarkEmpty = $('bookmark-empty')
 const navigationError = $('navigation-error')
 const navigationErrorMessage = $('navigation-error-message')
 const navigationErrorUrl = $('navigation-error-url')
@@ -33,6 +40,7 @@ let state = null
 let overlayName = ''
 let lastStatus = 'idle'
 let downloadTimer = null
+let changingBookmark = false
 
 function defaultName() {
   const active = state?.tabs.find((tab) => tab.active)
@@ -107,12 +115,92 @@ function renderToolbar() {
     forward.disabled = true
   }
 
+  renderBookmark()
   const status = state.recording.status
   record.classList.toggle('live', status === 'recording')
   recordLabel.textContent =
     status === 'recording' ? '停止录制' : status === 'saving' ? '保存中' : '录制'
   record.disabled = status === 'stopped' || status === 'saving'
   renderRecordMeta()
+}
+
+function renderBookmark() {
+  const bookmark = state?.activeBookmark
+  const saved = bookmark?.saved === true
+  bookmarkToggle.disabled = bookmark == null || changingBookmark
+  bookmarkToggle.textContent = saved ? '★' : '☆'
+  bookmarkToggle.setAttribute('aria-pressed', String(saved))
+  bookmarkToggle.title = saved ? '取消收藏' : '收藏当前网页'
+}
+
+function createBookmarkRow(bookmark) {
+  const row = document.createElement('li')
+  row.className = 'bookmark-row'
+
+  const open = document.createElement('button')
+  open.className = 'bookmark-link'
+  open.type = 'button'
+  open.dataset.url = bookmark.url
+  open.title = bookmark.url
+  open.addEventListener('click', async () => {
+    const result = await api.navigate(bookmark.url)
+    if (!result.ok) alert(result.message ?? '无法打开收藏')
+  })
+
+  const title = document.createElement('span')
+  title.className = 'bookmark-title'
+  title.textContent = bookmark.title.trim() || bookmark.url
+  const url = new URL(bookmark.url)
+  const site = document.createElement('span')
+  site.className = 'bookmark-site'
+  site.textContent = url.pathname === '/' ? url.host : `${url.host}${url.pathname}`
+  open.append(title, site)
+
+  const remove = document.createElement('button')
+  remove.className = 'nav-btn bookmark-remove'
+  remove.type = 'button'
+  remove.textContent = '−'
+  remove.title = '移除收藏'
+  remove.setAttribute('aria-label', `移除收藏 ${title.textContent}`)
+  remove.addEventListener('click', async () => {
+    const index = Array.from(bookmarkList.children).indexOf(row)
+    const result = await api.removeBookmark(bookmark.url)
+    if (!result.ok) {
+      alert(result.message ?? '移除收藏失败')
+    } else if (!row.isConnected && !bookmarkSidebar.hidden && document.activeElement === document.body) {
+      const next = bookmarkList.children[index] ?? bookmarkList.lastElementChild
+      const focus = next?.querySelector('.bookmark-link') ?? bookmarkClose
+      focus.focus()
+    }
+  })
+  row.append(open, remove)
+  return row
+}
+
+function renderBookmarkSidebar(previous) {
+  const sidebar = state.bookmarkSidebar
+  const list = sidebar.bookmarks
+  bookmarkSidebar.hidden = !sidebar.open
+  bookmarks.setAttribute('aria-expanded', String(sidebar.open))
+  if (!sidebar.open) return
+
+  const previousList = previous?.bookmarkSidebar.bookmarks
+  const changed = !previous?.bookmarkSidebar.open || list.length !== previousList.length ||
+    list.some((item, index) => item.url !== previousList[index].url || item.title !== previousList[index].title)
+  if (changed) {
+    bookmarkList.replaceChildren(...list.map(createBookmarkRow))
+    bookmarkList.hidden = list.length === 0
+    bookmarkEmpty.hidden = list.length !== 0
+    bookmarkCount.textContent = `${list.length} 个收藏`
+  }
+
+  const activeUrl = state.activeBookmark?.url
+  if (changed || activeUrl !== previous?.activeBookmark?.url) {
+    for (const button of bookmarkList.querySelectorAll('.bookmark-link')) {
+      if (button.dataset.url === activeUrl) button.setAttribute('aria-current', 'page')
+      else button.removeAttribute('aria-current')
+    }
+  }
 }
 
 function renderNavigationError() {
@@ -241,10 +329,12 @@ function renderDownload() {
 }
 
 function applyState(next) {
+  const previous = state
   const previousStatus = state === null ? 'idle' : state.recording.status
   state = next
   renderTabs()
   renderToolbar()
+  renderBookmarkSidebar(previous)
   renderNavigationError()
   if (previousStatus === next.recording.status && next.recording.status === 'stopped') {
     renderOverlay()
@@ -258,6 +348,30 @@ function applyState(next) {
 back.addEventListener('click', () => void api.back())
 forward.addEventListener('click', () => void api.forward())
 reload.addEventListener('click', () => void api.reload())
+bookmarkToggle.addEventListener('click', async () => {
+  const bookmark = state?.activeBookmark
+  if (bookmark == null || changingBookmark) return
+  changingBookmark = true
+  renderBookmark()
+  try {
+    const result = await api.toggleBookmark(bookmark.url)
+    if (!result.ok) alert(result.message ?? '保存收藏夹失败')
+  } finally {
+    changingBookmark = false
+    renderBookmark()
+  }
+})
+bookmarks.addEventListener('click', () => {
+  if (state !== null) void api.setBookmarkSidebar(!state.bookmarkSidebar.open)
+})
+function closeBookmarkSidebar() {
+  void api.setBookmarkSidebar(false)
+  bookmarks.focus()
+}
+bookmarkClose.addEventListener('click', closeBookmarkSidebar)
+bookmarkSidebar.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeBookmarkSidebar()
+})
 navigationRetry.addEventListener('click', () => void api.reload())
 workbench.addEventListener('click', () => void api.openWorkbench())
 

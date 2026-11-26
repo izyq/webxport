@@ -5,6 +5,7 @@ import { app, BrowserWindow, Menu, ipcMain, shell } from 'electron'
 import { BrowserManager } from './browser-manager.js'
 import { normalizeServerUrl, readConfig, writeConfig, type AppConfig } from './config-store.js'
 
+app.commandLine.appendSwitch('ignore-certificate-errors')
 app.setName('webxport-recorder')
 app.setPath('userData', path.join(app.getPath('appData'), 'webxport-recorder'))
 if (process.platform === 'win32') {
@@ -131,6 +132,17 @@ function registerBrowserIpc(): void {
   })
   ipcMain.handle('browser:reload', () => {
     browserManager.reload()
+  })
+  ipcMain.handle('browser:toggle-bookmark', (_event, url: unknown) => {
+    if (typeof url !== 'string') return { ok: false }
+    return browserManager.toggleBookmark(url)
+  })
+  ipcMain.handle('browser:remove-bookmark', (_event, url: unknown) => {
+    if (typeof url !== 'string') return { ok: false }
+    return browserManager.removeBookmark(url)
+  })
+  ipcMain.handle('browser:set-bookmark-sidebar', (_event, open: unknown) => {
+    if (typeof open === 'boolean') browserManager.setBookmarkSidebarOpen(open)
   })
   ipcMain.handle('browser:start-recording', async () => browserManager.startRecording())
   ipcMain.handle('browser:stop-recording', async () => browserManager.stopRecording())
