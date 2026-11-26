@@ -32,6 +32,7 @@ import {
   exchangeRowToInput,
   isValidEnvName,
   splitCredentialValue,
+  type BuiltToolSpec,
   type ExchangeInput,
 } from '../tool-builder.js'
 import { deriveSlug, uniqueSlug } from '../tool-slug.js'
@@ -916,6 +917,23 @@ export function createToolFromSession(
 
 const AI_TIMEOUT_MS = 180_000
 
+function applyAutomaticBindings(built: BuiltToolSpec, warnings: string[]): ToolSpec {
+  let spec = built.spec
+  for (const suggestion of built.suggestions) {
+    try {
+      spec = applyBindingSuggestion(spec, suggestion)
+    } catch (error) {
+      warnings.push(
+        `自动绑定 ${suggestion.stepId} 失败：${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  }
+  if (built.suggestions.length > 0) {
+    warnings.push(`已自动绑定 ${built.suggestions.length} 处跨步骤动态值，可在编辑器中检查。`)
+  }
+  return spec
+}
+
 /** 分析一次录制：构造摘要 → 调用 AI → 生成问题卡片。失败时也保留会话。 */
 export async function analyzeRecording(
   deps: RouteDeps,
@@ -939,19 +957,7 @@ export async function analyzeRecording(
     autoWarnings.push(`已根据录制创建/更新环境变量：${autoEnvVars.join('、')}`)
   }
   const envVarNames = [...new Set([...loaded.envVarNames, ...autoEnvVars])]
-  let baseSpec = built.spec
-  for (const suggestion of built.suggestions) {
-    try {
-      baseSpec = applyBindingSuggestion(baseSpec, suggestion)
-    } catch (error) {
-      autoWarnings.push(
-        `自动绑定 ${suggestion.stepId} 失败：${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-  }
-  if (built.suggestions.length > 0) {
-    autoWarnings.push(`已自动绑定 ${built.suggestions.length} 处跨步骤动态值，可在编辑器中检查。`)
-  }
+  const baseSpec = applyAutomaticBindings(built, autoWarnings)
   const sessionId = randomUUID()
   const now = Date.now()
   run(
@@ -1031,7 +1037,7 @@ export function applyAnalysisAnswers(
 ): PublicAnalysisSession {
   const plan = parseJson<AnalysisPlan | null>(session.plan, null)
   const questions = parseJson<AnalysisQuestion[]>(session.questions, [])
-  const baseSpec = parseJson<ToolSpec | null>(session.spec, null)
+  let baseSpec = parseJson<ToolSpec | null>(session.spec, null)
   if (plan === null || baseSpec === null) {
     throw badRequest('分析还没有完成')
   }
@@ -1058,6 +1064,14 @@ export function applyAnalysisAnswers(
   if (digestValue === null) {
     throw badRequest('分析摘要损坏，请重新分析')
   }
+  const automaticWarnings: string[] = []
+  if (Object.keys(parseJson<Record<string, JsonValue>>(session.answers, {})).length > 0) {
+    const exchangeIds = baseSpec.steps.flatMap((step) =>
+      step.kind === 'http' && step.sourceExchangeId !== undefined ? [step.sourceExchangeId] : [],
+    )
+    const { inputs } = loadRecording(deps, session.user_id, session.recording_id, exchangeIds)
+    baseSpec = applyAutomaticBindings(buildToolSpec(environment.id, inputs), automaticWarnings)
+  }
   const answers = normalizeAnswers(questions, rawAnswers).answers
   const envCreation = ensureAnswerEnvVars(
     deps,
@@ -1082,7 +1096,7 @@ export function applyAnalysisAnswers(
       warning.startsWith('已根据录制创建'),
   )
   const warnings = [
-    ...new Set([...existingWarnings, ...envCreation.warnings, ...applied.warnings]),
+    ...new Set([...existingWarnings, ...automaticWarnings, ...envCreation.warnings, ...applied.warnings]),
   ]
   run(
     deps.db,

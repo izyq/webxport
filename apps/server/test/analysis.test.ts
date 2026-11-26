@@ -489,6 +489,16 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     assert.equal(updated.spec.output.kind, 'artifact')
     assert.equal(updated.spec.output.fromStep, 'step3')
 
+    const answersUrl = `/api/analysis/${session.id}/answers`
+    const cleared = await jsonCall(base, cookie, answersUrl, 'POST', {
+      answers: { ...answer.answers, params: [] },
+    })
+    assert.equal(cleared.response.status, 200, JSON.stringify(cleared.response.body))
+    assert.deepEqual((cleared.response.body as { session: typeof updated }).session.spec.inputSchema.properties, {})
+    const reselected = await jsonCall(base, cookie, answersUrl, 'POST', answer)
+    assert.equal(reselected.response.status, 200, JSON.stringify(reselected.response.body))
+    assert.deepEqual((reselected.response.body as { session: typeof updated }).session.spec, updated.spec)
+
     const applied = await jsonCall(
       base,
       cookie,
@@ -499,6 +509,29 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     assert.equal(applied.response.status, 200, JSON.stringify(applied.response.body))
     const tool = applied.response.body as { toolId: string; slug: string; published: boolean }
     assert.equal(tool.published, true)
+
+    const recordedDefaults = await jsonCall(base, cookie, `/api/tools/${tool.toolId}/test/defaults`, 'POST', {
+      spec: updated.spec,
+    })
+    assert.equal(recordedDefaults.response.status, 200, JSON.stringify(recordedDefaults.response.body))
+    const { defaults } = recordedDefaults.response.body as { defaults: Record<string, unknown> }
+    assert.deepEqual(defaults, {
+      status: 'paid',
+      page: 1,
+      pageSize: 20,
+      startDate: '2026-11-24',
+      endDate: '2026-11-24',
+      lineName: '翠竹二路',
+    })
+    assert.equal(erp.receivedForm(), undefined)
+
+    const trial = await jsonCall(base, cookie, `/api/tools/${tool.toolId}/test`, 'POST', {
+      spec: updated.spec,
+      inputs: defaults,
+    })
+    assert.equal(trial.response.status, 200, JSON.stringify(trial.response.body))
+    assert.equal((trial.response.body as { result: { ok: boolean } }).result.ok, true)
+    assert.deepEqual(JSON.parse(erp.receivedForm()?.get('dataWrap') ?? 'null'), FORM_PAYLOAD)
 
     const keyResponse = await jsonCall(base, cookie, '/api/keys', 'POST', {
       name: 'analysis-mcp',

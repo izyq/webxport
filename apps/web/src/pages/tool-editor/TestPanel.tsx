@@ -4,7 +4,7 @@ import type { JsonValue } from '@webxport/core/browser'
 import { apiRequest, messageOf, shortPath } from '../../api'
 import { Notice } from '../../components/ui'
 import type { RunnerResult } from '../../types'
-import { defaultInputValues, type MutableSpec } from './helpers'
+import type { MutableSpec } from './helpers'
 
 interface TestPanelProps {
   toolId: string
@@ -13,32 +13,64 @@ interface TestPanelProps {
 
 export function TestPanel(props: TestPanelProps): React.JSX.Element {
   const { spec } = props
-  const signature = Object.keys(spec.inputSchema.properties).join(',')
+  const inputNames = Object.keys(spec.inputSchema.properties)
+  const signature = inputNames.join(',')
   const specSignature = JSON.stringify(spec)
-  const [values, setValues] = useState<Record<string, string>>(() => defaultInputValues(spec))
+  const [values, setValues] = useState<Record<string, string | undefined>>({})
   const [completed, setCompleted] = useState<{ specSignature: string; result: RunnerResult } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [defaultsNotice, setDefaultsNotice] = useState<string | null>(null)
+  const [loadingDefaults, setLoadingDefaults] = useState(false)
   const [busy, setBusy] = useState(false)
   const result = completed?.specSignature === specSignature ? completed.result : null
 
   useEffect(() => {
-    setValues(defaultInputValues(spec))
+    setValues({})
     setError(null)
   }, [signature])
 
   useEffect(() => {
     setCompleted(null)
     setError(null)
+    setDefaultsNotice(null)
   }, [specSignature])
+
+  const fillDefaults = async (): Promise<void> => {
+    setLoadingDefaults(true)
+    setError(null)
+    setDefaultsNotice(null)
+    try {
+      const { defaults } = await apiRequest<{ defaults: Record<string, string | number | boolean> }>(
+        `/api/tools/${props.toolId}/test/defaults`,
+        'POST',
+        { spec },
+      )
+      const entries = Object.entries(defaults)
+      if (entries.length === 0) {
+        setDefaultsNotice('当前参数没有可用的录制值。')
+        return
+      }
+      setValues((current) => ({
+        ...current,
+        ...Object.fromEntries(entries.map(([name, value]) => [name, String(value)])),
+      }))
+    } catch (defaultsError) {
+      setError(messageOf(defaultsError))
+    } finally {
+      setLoadingDefaults(false)
+    }
+  }
 
   const run = async (): Promise<void> => {
     setBusy(true)
     setError(null)
+    setDefaultsNotice(null)
     setCompleted(null)
     const inputs: Record<string, JsonValue> = {}
     for (const [name, property] of Object.entries(spec.inputSchema.properties)) {
-      const raw = values[name] ?? ''
-      if (raw === '' && !spec.inputSchema.required.includes(name)) continue
+      const value = Object.hasOwn(values, name) ? values[name] : undefined
+      if (value === undefined && !spec.inputSchema.required.includes(name)) continue
+      const raw = value ?? ''
       if (property.type === 'number') {
         const numeric = Number(raw)
         if (!Number.isFinite(numeric)) {
@@ -77,18 +109,32 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
               使用服务端和当前环境变量执行，测试的是未保存的编辑结果。
             </div>
           </div>
-          <button className="btn btn-primary" type="button" disabled={busy} onClick={() => void run()}>
-            {busy ? '执行中…' : '运行'}
-          </button>
+          <div className="row">
+            <button
+              className="btn"
+              type="button"
+              title="填入录制时的参数值"
+              disabled={inputNames.length === 0 || busy || loadingDefaults}
+              onClick={() => void fillDefaults()}
+            >
+              {loadingDefaults ? '读取中…' : '默认值'}
+            </button>
+            <button className="btn btn-primary" type="button" disabled={busy || loadingDefaults} onClick={() => void run()}>
+              {busy ? '执行中…' : '运行'}
+            </button>
+          </div>
         </div>
         <div className="panel-body stack">
-          {Object.keys(spec.inputSchema.properties).length === 0 ? (
+          {inputNames.length === 0 ? (
             <div className="small muted">这个工具没有输入参数。</div>
           ) : (
             <div className="form-row">
               {Object.entries(spec.inputSchema.properties).map(([name, property]) => {
                 const required = spec.inputSchema.required.includes(name)
-                const value = values[name] ?? ''
+                const value = Object.hasOwn(values, name) ? values[name] ?? '' : ''
+                const changeValue = (next: string): void => {
+                  setValues((current) => ({ ...current, [name]: next === '' ? undefined : next }))
+                }
                 return (
                   <label className="field" key={name}>
                     <span className="field-label">
@@ -102,9 +148,8 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
                       <select
                         className="select"
                         value={value}
-                        onChange={(event) =>
-                          setValues((current) => ({ ...current, [name]: event.target.value }))
-                        }
+                        disabled={loadingDefaults}
+                        onChange={(event) => changeValue(event.target.value)}
                       >
                         <option value="">选择</option>
                         {property.enum.map((option) => (
@@ -118,12 +163,8 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
                         <input
                           type="checkbox"
                           checked={value === 'true'}
-                          onChange={(event) =>
-                            setValues((current) => ({
-                              ...current,
-                              [name]: event.target.checked ? 'true' : 'false',
-                            }))
-                          }
+                          disabled={loadingDefaults}
+                          onChange={(event) => changeValue(event.target.checked ? 'true' : 'false')}
                         />
                         <span className="small muted">{property.description}</span>
                       </label>
@@ -133,9 +174,8 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
                         type={property.type === 'number' ? 'number' : 'text'}
                         value={value}
                         placeholder={property.description}
-                        onChange={(event) =>
-                          setValues((current) => ({ ...current, [name]: event.target.value }))
-                        }
+                        disabled={loadingDefaults}
+                        onChange={(event) => changeValue(event.target.value)}
                       />
                     )}
                   </label>
@@ -143,6 +183,7 @@ export function TestPanel(props: TestPanelProps): React.JSX.Element {
               })}
             </div>
           )}
+          {defaultsNotice === null ? null : <Notice kind="info">{defaultsNotice}</Notice>}
           {error === null ? null : <Notice kind="error">{error}</Notice>}
         </div>
       </div>

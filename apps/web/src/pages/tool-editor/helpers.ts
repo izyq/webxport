@@ -248,14 +248,6 @@ export function countInputRefs(spec: MutableSpec, name: string): number {
   return JSON.stringify(spec).split(`inputs.${name}`).length - 1
 }
 
-export function defaultInputValues(spec: MutableSpec): Record<string, string> {
-  const values: Record<string, string> = {}
-  for (const name of Object.keys(spec.inputSchema.properties)) {
-    values[name] = ''
-  }
-  return values
-}
-
 export function stepUrlText(
   url:
     | string

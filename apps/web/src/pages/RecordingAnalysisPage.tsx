@@ -41,6 +41,8 @@ function QuestionCard(props: {
   onChange: (value: JsonValue) => void
 }): React.JSX.Element {
   const { question, value } = props
+  const allSelected = question.kind === 'multi_select' &&
+    Array.isArray(value) && question.options.every((option) => value.includes(option.id))
   return (
     <div className="panel">
       <div className="panel-head">
@@ -52,15 +54,26 @@ function QuestionCard(props: {
             </div>
           )}
         </div>
-        <span className="chip muted">
-          {question.kind === 'multi_select'
-            ? '多选'
-            : question.kind === 'single_select'
-              ? '单选'
-              : question.kind === 'confirm'
-                ? '确认'
-                : '补充'}
-        </span>
+        <div className="row">
+          <span className="chip muted">
+            {question.kind === 'multi_select'
+              ? '多选'
+              : question.kind === 'single_select'
+                ? '单选'
+                : question.kind === 'confirm'
+                  ? '确认'
+                  : '补充'}
+          </span>
+          {question.kind === 'multi_select' && question.options.length > 0 ? (
+            <button
+              className="btn btn-sm"
+              type="button"
+              onClick={() => props.onChange(allSelected ? [] : question.options.map((option) => option.id))}
+            >
+              {allSelected ? '取消全选' : '全选'}
+            </button>
+          ) : null}
+        </div>
       </div>
       <div className="panel-body">
         {question.kind === 'multi_select' ? (

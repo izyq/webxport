@@ -18,6 +18,7 @@ import {
   type ToolVersionRow,
 } from '../db.js'
 import type { RouteDeps } from '../route-deps.js'
+import { findRecordedInputs } from '../recorded-inputs.js'
 import { upsertEnvVars } from '../env-vars.js'
 import { runTool } from '../runner.js'
 import {
@@ -403,6 +404,19 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
       apiKeyId: null,
     })
     return { result }
+  })
+
+  app.post('/api/tools/:id/test/defaults', async (request) => {
+    const { user } = requireSession(request.auth)
+    const { id } = request.params as { id: string }
+    const tool = getTool(deps.db, id, user.id)
+    const body = parseBody(testSchema.pick({ spec: true }), request.body)
+    const spec = body.spec === undefined ? parseDraft(tool) : parseToolSpec(body.spec)
+    if (spec === null) throw badRequest('工具还没有定义，无法读取录制值')
+    if (spec.environmentId !== tool.environment_id) {
+      throw badRequest('工具定义里的 environmentId 与环境不一致')
+    }
+    return { defaults: findRecordedInputs(deps, user.id, spec) }
   })
 
   app.post('/api/tools/:id/scripts/generate', async (request) => {
