@@ -39,6 +39,7 @@ import { deriveSlug, uniqueSlug } from '../tool-slug.js'
 import { aiChat, parseAiJson } from './client.js'
 import { buildAnalysisDigest, type AnalysisDigest } from './digest.js'
 import {
+  analysisToolSlugSchema,
   buildPlanMessages,
   parsePlan,
   type AnalysisPlan,
@@ -885,7 +886,8 @@ export function createToolFromSession(
     return { toolId: tool.id, slug: tool.slug, published: publish }
   }
 
-  const slug = uniqueSlug(deps.db, deriveSlug(name))
+  const suggestedSlug = analysisToolSlugSchema.safeParse(plan.tool.slug)
+  const slug = uniqueSlug(deps.db, suggestedSlug.success ? suggestedSlug.data : deriveSlug(name))
   const toolId = randomUUID()
   const now = Date.now()
   run(

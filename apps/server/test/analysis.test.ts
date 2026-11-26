@@ -33,6 +33,7 @@ const PLAN = {
   tool: {
     name: '订单导出',
     description: '按订单状态查询订单并导出 CSV，返回下载链接。',
+    slug: 'export_orders',
   },
   steps: [
     {
@@ -382,7 +383,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
         session: {
           id: string
           status: string
-          plan: unknown
+          plan: { tool: { slug: string } } | null
           questions: {
             id: string
             kind: string
@@ -400,7 +401,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
       }
     ).session
     assert.equal(session.status, 'ready')
-    assert.ok(session.plan !== null)
+    assert.equal(session.plan?.tool.slug, PLAN.tool.slug)
     assert.deepEqual(formDigest?.value, { dataWrap: FORM_PAYLOAD, mode: 'list', tag: ['x', 'y'] })
     assert.deepEqual(
       session.questions.map((question) => question.id),
@@ -508,6 +509,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     assert.equal(applied.response.status, 200, JSON.stringify(applied.response.body))
     const tool = applied.response.body as { toolId: string; slug: string; published: boolean }
     assert.equal(tool.published, true)
+    assert.equal(tool.slug, PLAN.tool.slug)
 
     const recordedDefaults = await jsonCall(base, cookie, `/api/tools/${tool.toolId}/test/defaults`, 'POST', {
       spec: updated.spec,

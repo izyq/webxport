@@ -91,11 +91,16 @@ const outputSchema = z.object({
   filename: z.string().max(128).optional(),
 })
 
+export const analysisToolSlugSchema = toolSlugSchema.regex(
+  /^[a-z]+(?:_[a-z]+)+$/,
+  '工具标识须使用小写英文单词和下划线，体现业务动作和对象',
+)
+
 const planSchema = z.object({
   tool: z.object({
     name: z.string().min(1).max(100),
     description: z.string().max(2000).default(''),
-    slug: toolSlugSchema.optional().catch(undefined),
+    slug: analysisToolSlugSchema,
   }),
   steps: z.array(stepSchema).min(1),
   envBindings: z.array(envBindingSchema).default([]),
@@ -125,12 +130,11 @@ export function parsePlan(raw: unknown, exchangeCount: number): AnalysisPlan {
     })),
   }))
   const lastIndex = Math.max(exchangeCount - 1, 0)
-  const { slug } = parsed.tool
   return {
     tool: {
       name: parsed.tool.name.trim(),
       description: parsed.tool.description.trim(),
-      ...(slug === undefined ? {} : { slug }),
+      slug: parsed.tool.slug,
     },
     steps,
     envBindings: parsed.envBindings,
@@ -147,7 +151,11 @@ const SYSTEM_PROMPT = `你是一个 API 工作流分析器。用户会给你一�
 
 只返回一个 JSON 对象，不要输出 markdown 或解释。JSON 结构必须是：
 {
-  "tool": { "name": "简短中文工具名", "description": "给 AI 看的工具说明，写清楚做什么、返回什么" },
+  "tool": {
+    "name": "简短中文工具名",
+    "description": "给 AI 看的工具说明，写清楚做什么、返回什么",
+    "slug": "export_sales_orders"
+  },
   "steps": [
     {
       "index": 摘要里的步骤下标，从 0 开始,
@@ -181,6 +189,7 @@ const SYSTEM_PROMPT = `你是一个 API 工作流分析器。用户会给你一�
 
 规则：
 - 只分析摘要中真实存在的步骤，不要编造。
+- tool.slug 是工具标识，必填。根据录制体现的业务动作和对象命名，用下划线连接小写英文单词，最多 128 个字符。例如「导出销售订单」用 export_sales_orders。
 - 参数是用户在不同调用中会变化的值：查询条件、日期、分页、业务 ID 等。固定的枚举和系统常量不要做成参数。
 - 后续步骤使用的响应字段要写进 extract；JSONPath 使用 jsonpath-plus 语法。
 - Authorization、Cookie 等凭证头不要作为参数，放进 envBindings；摘要中包含它们的真实值，系统会用录制值自动创建环境变量，你不要输出凭证值。
