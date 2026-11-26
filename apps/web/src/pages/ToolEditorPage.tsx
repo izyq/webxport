@@ -63,6 +63,7 @@ export function ToolEditorPage(): React.JSX.Element {
   const navigate = useNavigate()
   const id = params.id ?? ''
   const location = useLocation()
+  const toolsPath = `/tools${location.search}`
   const navState = location.state as NavigationState | null
   const exchangeCache = useRef(new Map<string, ExchangeDetail>())
 
@@ -303,7 +304,7 @@ export function ToolEditorPage(): React.JSX.Element {
     }
     try {
       await apiRequest(`/api/tools/${id}`, 'DELETE', undefined)
-      navigate('/tools')
+      navigate(toolsPath)
     } catch (removeError) {
       setError(messageOf(removeError))
     }
@@ -386,7 +387,7 @@ export function ToolEditorPage(): React.JSX.Element {
   if (detail === null || spec === null) {
     return (
       <div className="page">
-        <BackLink to="/tools">工具</BackLink>
+        <BackLink to={toolsPath}>工具</BackLink>
         {error === null ? <Spinner /> : <Notice kind="error">{error}</Notice>}
       </div>
     )
@@ -396,7 +397,7 @@ export function ToolEditorPage(): React.JSX.Element {
 
   return (
     <div className="page">
-      <BackLink to="/tools">工具</BackLink>
+      <BackLink to={toolsPath}>工具</BackLink>
       <div className="editor-head">
         <div className="grow">
           <input

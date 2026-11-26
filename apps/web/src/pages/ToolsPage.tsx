@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { apiRequest, formatTime, messageOf } from '../api'
 import { EmptyState, Field, Modal, Notice, PageHeader, Spinner, StatusChip } from '../components/ui'
 import type { Environment, ToolSummary } from '../types'
 
 export function ToolsPage(): React.JSX.Element {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const filterEnvironmentId = searchParams.get('environmentId') ?? ''
   const [tools, setTools] = useState<ToolSummary[] | null>(null)
   const [environments, setEnvironments] = useState<Environment[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -15,6 +17,10 @@ export function ToolsPage(): React.JSX.Element {
   const [environmentId, setEnvironmentId] = useState('')
   const [busy, setBusy] = useState(false)
   const [modalError, setModalError] = useState<string | null>(null)
+  const filterEnvironment = environments.find((environment) => environment.id === filterEnvironmentId)
+  const visibleTools = filterEnvironmentId === ''
+    ? tools
+    : (tools?.filter((tool) => tool.environmentId === filterEnvironmentId) ?? null)
 
   useEffect(() => {
     const load = async (): Promise<void> => {
@@ -45,7 +51,7 @@ export function ToolsPage(): React.JSX.Element {
         { name, description, environmentId },
       )
       setCreating(false)
-      navigate(`/tools/${response.tool.tool.id}`)
+      navigate({ pathname: `/tools/${response.tool.tool.id}`, search: searchParams.toString() })
     } catch (createError) {
       setModalError(messageOf(createError))
     } finally {
@@ -71,19 +77,55 @@ export function ToolsPage(): React.JSX.Element {
         title="工具"
         subtitle="每个工具是一段可版本化的多步接口流程，通过 MCP 暴露给 AI 调用。"
         actions={
-          <button className="btn btn-primary" type="button" onClick={() => setCreating(true)}>
-            新建工具
-          </button>
+          <>
+            {tools === null ? null : (
+              <label className="row">
+                <span className="field-label nowrap">筛选环境</span>
+                <select
+                  className="select"
+                  value={filterEnvironmentId}
+                  onChange={(event) => {
+                    const id = event.target.value
+                    setSearchParams(id === '' ? {} : { environmentId: id })
+                  }}
+                >
+                  <option value="">全部环境</option>
+                  {filterEnvironmentId !== '' && filterEnvironment === undefined ? (
+                    <option value={filterEnvironmentId} disabled>环境不存在</option>
+                  ) : null}
+                  {environments.map((environment) => (
+                    <option key={environment.id} value={environment.id}>
+                      {environment.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => {
+                if (filterEnvironment !== undefined) setEnvironmentId(filterEnvironment.id)
+                setCreating(true)
+              }}
+            >
+              新建工具
+            </button>
+          </>
         }
       />
       {error === null ? null : <Notice kind="error">{error}</Notice>}
-      {tools === null ? (
+      {visibleTools === null ? (
         <Spinner />
-      ) : tools.length === 0 ? (
+      ) : visibleTools.length === 0 ? (
         <div className="panel">
-          <EmptyState title="还没有工具">
-            从一次录制生成工具，是这里最常见的起点；也可以先建一个空白工具手动配置。
-          </EmptyState>
+          {filterEnvironmentId === '' ? (
+            <EmptyState title="还没有工具">
+              从一次录制生成工具，是这里最常见的起点；也可以先建一个空白工具手动配置。
+            </EmptyState>
+          ) : (
+            <EmptyState title={filterEnvironment === undefined ? '环境不存在' : '此环境还没有工具'} />
+          )}
         </div>
       ) : (
         <div className="panel table-wrap">
@@ -100,11 +142,11 @@ export function ToolsPage(): React.JSX.Element {
               </tr>
             </thead>
             <tbody>
-              {tools.map((tool) => (
+              {visibleTools.map((tool) => (
                 <tr
                   key={tool.id}
                   className="clickable"
-                  onClick={() => navigate(`/tools/${tool.id}`)}
+                  onClick={() => navigate({ pathname: `/tools/${tool.id}`, search: searchParams.toString() })}
                 >
                   <td>
                     <strong>{tool.name}</strong>

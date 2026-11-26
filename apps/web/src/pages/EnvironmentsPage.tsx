@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { apiRequest, formatTime, messageOf } from '../api'
+import { EnvironmentToolsLink } from '../components/EnvironmentToolsLink'
 import { EmptyState, Field, Modal, Notice, PageHeader, Spinner } from '../components/ui'
 import type { Environment } from '../types'
 
@@ -89,7 +90,7 @@ export function EnvironmentsPage(): React.JSX.Element {
                 <th>名称</th>
                 <th>起始地址</th>
                 <th className="num">变量</th>
-                <th className="num">工具</th>
+                <th>工具</th>
                 <th>更新时间</th>
                 <th />
               </tr>
@@ -106,7 +107,9 @@ export function EnvironmentsPage(): React.JSX.Element {
                   </td>
                   <td className="mono">{environment.startUrl}</td>
                   <td className="num">{environment.varCount}</td>
-                  <td className="num">{environment.toolCount}</td>
+                  <td>
+                    <EnvironmentToolsLink environment={environment} compact />
+                  </td>
                   <td className="small muted">{formatTime(environment.updatedAt)}</td>
                   <td>
                     <button

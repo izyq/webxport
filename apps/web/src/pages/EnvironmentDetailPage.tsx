@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { apiRequest, formatTime, messageOf } from '../api'
+import { EnvironmentToolsLink } from '../components/EnvironmentToolsLink'
 import { BackLink, EmptyState, Field, Modal, Notice, PageHeader, Spinner } from '../components/ui'
 import type { Environment, EnvVar } from '../types'
 
@@ -149,9 +150,10 @@ export function EnvironmentDetailPage(): React.JSX.Element {
       <BackLink to="/environments">环境</BackLink>
       <PageHeader
         title={environment.name}
-        subtitle={`${environment.varCount} 个变量 · ${environment.toolCount} 个工具`}
+        subtitle={`${environment.varCount} 个变量`}
         actions={
           <>
+            <EnvironmentToolsLink environment={environment} />
             <button className="btn" type="button" onClick={() => void removeEnvironment()}>
               删除环境
             </button>

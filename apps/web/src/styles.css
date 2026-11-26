@@ -360,6 +360,28 @@ h3 {
   padding: 0;
 }
 
+.environment-tools-link {
+  border-color: var(--action-soft);
+  background: var(--action-soft);
+  color: var(--action);
+}
+
+.environment-tools-link:hover {
+  border-color: var(--action);
+  text-decoration: none;
+}
+
+.environment-tools-count {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--panel);
+  font: 500 11px/1 var(--mono);
+}
+
 /* Forms */
 
 .field {
