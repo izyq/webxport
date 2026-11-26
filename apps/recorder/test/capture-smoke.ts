@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { once } from 'node:events'
-import { app, BrowserWindow } from 'electron'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { app, BrowserWindow, ipcMain, WebContentsView } from 'electron'
+import { BrowserManager } from '../src/browser-manager.js'
 import { CaptureSession } from '../src/capture.js'
 import { ExchangeUploader, type ExchangePayload } from '../src/uploader.js'
 
 const received: ExchangePayload[] = []
+const userData = mkdtempSync(join(tmpdir(), 'webxport-capture-smoke-'))
+app.setPath('userData', userData)
+app.once('quit', () => rmSync(userData, { recursive: true, force: true }))
 
 const PAGE = `<!doctype html>
 <html>
@@ -38,7 +45,64 @@ async function waitFor(check: () => boolean, timeoutMs: number): Promise<void> {
   }
 }
 
+async function assertNavigationError(base: string, allowRetry: () => void): Promise<void> {
+  const manager = new BrowserManager({
+    getServerUrl: () => null,
+    getDeviceToken: () => null,
+    getConsoleWindow: () => null,
+    navigateConsole: () => undefined,
+  })
+  ipcMain.handle('browser:state', () => manager.state())
+  ipcMain.handle('browser:reload', () => manager.reload())
+  await manager.open()
+  const browser = BrowserWindow.getAllWindows().find((window) =>
+    window.webContents.getURL().endsWith('/browser.html'),
+  )
+  assert.ok(browser)
+  const view = browser.contentView.children.find((child) =>
+    child instanceof WebContentsView && child.webContents !== browser.webContents,
+  )
+  assert.ok(view instanceof WebContentsView)
+  const activeTab = () => manager.state().tabs.find((tab) => tab.active)
+  const panelText = (): Promise<string> => browser.webContents.executeJavaScript(`
+    document.getElementById('navigation-error').innerText
+  `)
+
+  try {
+    const url = `${base}/navigation-retry`
+    const failed = once(view.webContents, 'did-fail-load')
+    manager.navigate(url)
+    const [, , code, failedUrl, isMainFrame] = await failed
+    assert.equal(isMainFrame, true)
+    assert.equal(failedUrl, url)
+    assert.equal(code, 'ERR_EMPTY_RESPONSE')
+    assert.deepEqual(activeTab()?.navigationError, { url, code })
+    assert.match(await panelText(), /ERR_EMPTY_RESPONSE/)
+
+    allowRetry()
+    const recovered = once(view.webContents, 'did-navigate')
+    await browser.webContents.executeJavaScript(`document.getElementById('navigation-retry').click()`)
+    const [, recoveredUrl, status] = await recovered
+    assert.equal(recoveredUrl, url)
+    assert.equal(status, 200)
+    assert.equal(activeTab()?.navigationError, null)
+
+    const failedFrame = once(view.webContents, 'did-fail-load')
+    manager.navigate(`${base}/navigation-frame`)
+    const [, , frameCode, , mainFrame] = await failedFrame
+    assert.equal(frameCode, 'ERR_EMPTY_RESPONSE')
+    assert.equal(mainFrame, false)
+    assert.equal(activeTab()?.navigationError, null)
+    assert.equal(await browser.webContents.executeJavaScript(`document.getElementById('navigation-error').hidden`), true)
+  } finally {
+    browser.destroy()
+    ipcMain.removeHandler('browser:state')
+    ipcMain.removeHandler('browser:reload')
+  }
+}
+
 async function main(): Promise<void> {
+  let retryReady = false
   const server = createServer((request, response) => {
     if (
       request.method === 'POST' &&
@@ -78,6 +142,20 @@ async function main(): Promise<void> {
     if (request.url === '/redirect') {
       response.writeHead(302, { Location: '/api/one' })
       response.end()
+      return
+    }
+    if (request.url === '/navigation-frame') {
+      response.writeHead(200, { 'Content-Type': 'text/html' })
+      response.end('<iframe src="/navigation-unavailable"></iframe>')
+      return
+    }
+    if (request.url === '/navigation-unavailable' || (request.url === '/navigation-retry' && !retryReady)) {
+      response.destroy()
+      return
+    }
+    if (request.url === '/navigation-retry') {
+      response.writeHead(200)
+      response.end('ok')
       return
     }
     response.writeHead(404)
@@ -140,6 +218,7 @@ async function main(): Promise<void> {
       { a: 1 },
     )
     console.log('capture ok', received.map((item) => `${item.type} ${item.method} ${item.url} ${item.status}`))
+    await assertNavigationError(base, () => { retryReady = true })
   } catch (error) {
     console.error('captured', received)
     throw error

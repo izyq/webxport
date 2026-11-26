@@ -7,6 +7,11 @@ const scheme = $('scheme')
 const back = $('back')
 const forward = $('forward')
 const reload = $('reload')
+const navigationError = $('navigation-error')
+const navigationErrorMessage = $('navigation-error-message')
+const navigationErrorUrl = $('navigation-error-url')
+const navigationErrorCode = $('navigation-error-code')
+const navigationRetry = $('navigation-retry')
 const record = $('record')
 const recordLabel = $('record-label')
 const recordMeta = $('record-meta')
@@ -84,11 +89,12 @@ function renderTabs() {
 function renderToolbar() {
   const active = state.tabs.find((tab) => tab.active)
   if (active !== undefined) {
+    const url = active.navigationError?.url || active.url
     if (document.activeElement !== address) {
-      address.value = active.url === 'about:blank' ? '' : active.url
+      address.value = url === 'about:blank' ? '' : url
     }
     try {
-      scheme.textContent = active.url.startsWith('about:') ? '' : new URL(active.url).protocol.replace(':', '')
+      scheme.textContent = url.startsWith('about:') ? '' : new URL(url).protocol.replace(':', '')
     } catch {
       scheme.textContent = ''
     }
@@ -107,6 +113,17 @@ function renderToolbar() {
     status === 'recording' ? '停止录制' : status === 'saving' ? '保存中' : '录制'
   record.disabled = status === 'stopped' || status === 'saving'
   renderRecordMeta()
+}
+
+function renderNavigationError() {
+  const error = state.tabs.find((tab) => tab.active)?.navigationError
+  navigationError.hidden = error == null
+  if (error == null) return
+  navigationErrorMessage.textContent = error.code === 'ERR_SSL_UNRECOGNIZED_NAME_ALERT'
+    ? '服务器拒绝了该域名的 HTTPS 连接。'
+    : '请检查网址和网络连接，然后重试。'
+  navigationErrorUrl.textContent = error.url
+  navigationErrorCode.textContent = error.code
 }
 
 function renderRecordMeta() {
@@ -228,6 +245,7 @@ function applyState(next) {
   state = next
   renderTabs()
   renderToolbar()
+  renderNavigationError()
   if (previousStatus === next.recording.status && next.recording.status === 'stopped') {
     renderOverlay()
   } else {
@@ -240,6 +258,7 @@ function applyState(next) {
 back.addEventListener('click', () => void api.back())
 forward.addEventListener('click', () => void api.forward())
 reload.addEventListener('click', () => void api.reload())
+navigationRetry.addEventListener('click', () => void api.reload())
 workbench.addEventListener('click', () => void api.openWorkbench())
 
 record.addEventListener('click', async () => {
@@ -267,7 +286,8 @@ address.addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape') {
     const active = state?.tabs.find((tab) => tab.active)
-    address.value = active === undefined || active.url === 'about:blank' ? '' : active.url
+    const url = active?.navigationError?.url || active?.url
+    address.value = url === undefined || url === 'about:blank' ? '' : url
     address.blur()
   }
 })

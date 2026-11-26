@@ -9,6 +9,12 @@ export const BROWSER_CHROME_HEIGHT = 88
 const PARTITION = 'persist:webxport-browser'
 const UPLOAD_BATCH_ITEMS = 20
 const UPLOAD_BATCH_BASE64 = 40 * 1024 * 1024
+const ERR_ABORTED = -3
+
+interface NavigationError {
+  readonly url: string
+  readonly code: string
+}
 
 interface BrowserTab {
   readonly id: string
@@ -16,6 +22,7 @@ interface BrowserTab {
   title: string
   url: string
   loading: boolean
+  navigationError: NavigationError | null
 }
 
 export interface BrowserRecordingState {
@@ -36,6 +43,7 @@ export interface BrowserState {
     url: string
     active: boolean
     loading: boolean
+    navigationError: NavigationError | null
     canGoBack: boolean
     canGoForward: boolean
   }[]
@@ -161,6 +169,7 @@ export class BrowserManager {
         url: tab.url,
         active: tab.id === this.activeTabId,
         loading: tab.loading,
+        navigationError: tab.navigationError,
         canGoBack: tab.view.webContents.isDestroyed()
           ? false
           : tab.view.webContents.navigationHistory.canGoBack(),
@@ -243,7 +252,15 @@ export class BrowserManager {
   }
 
   reload(): void {
-    this.activeTab()?.view.webContents.reload()
+    const tab = this.activeTab()
+    if (tab === null) return
+    const contents = tab.view.webContents
+    const failedUrl = tab.navigationError?.url
+    if (failedUrl && failedUrl !== contents.getURL()) {
+      void contents.loadURL(failedUrl).catch(() => undefined)
+    } else {
+      contents.reload()
+    }
   }
 
   async startRecording(): Promise<{ ok: boolean; message?: string }> {
@@ -509,6 +526,7 @@ export class BrowserManager {
       title: '新标签页',
       url: 'about:blank',
       loading: false,
+      navigationError: null,
     }
     this.tabs.push(tab)
     window.contentView.addChildView(view)
@@ -536,11 +554,8 @@ export class BrowserManager {
   }
 
   private async activateTab(tab: BrowserTab): Promise<void> {
-    for (const item of this.tabs) {
-      item.view.setVisible(item.id === tab.id && !this.viewsHidden)
-    }
-    if (!this.viewsHidden) tab.view.webContents.focus()
     this.layout()
+    if (!this.viewsHidden && tab.navigationError === null) tab.view.webContents.focus()
   }
 
   private setupTabEvents(tab: BrowserTab): void {
@@ -557,7 +572,19 @@ export class BrowserManager {
     webContents.on('did-navigate', update)
     webContents.on('did-navigate-in-page', update)
     webContents.on('page-title-updated', update)
-    webContents.on('did-fail-load', update)
+    webContents.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument || tab.navigationError === null) return
+      tab.navigationError = null
+      this.layout()
+      this.broadcast()
+    })
+    webContents.on('did-fail-load', (_event, errorCode, description, url, isMainFrame) => {
+      if (!isMainFrame || errorCode === ERR_ABORTED) return
+      tab.navigationError = { url, code: description || String(errorCode) }
+      update()
+      this.layout()
+      this.broadcast()
+    })
     webContents.on('will-navigate', (event, url) => {
       if (!/^(https?|about|file):/i.test(url)) {
         event.preventDefault()
@@ -584,7 +611,7 @@ export class BrowserManager {
         width,
         height: Math.max(0, height - BROWSER_CHROME_HEIGHT),
       })
-      tab.view.setVisible(tab.id === this.activeTabId && !this.viewsHidden)
+      tab.view.setVisible(tab.id === this.activeTabId && !this.viewsHidden && tab.navigationError === null)
     }
   }
 

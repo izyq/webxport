@@ -216,6 +216,28 @@
         font-family: "SFMono-Regular", Menlo, Consolas, monospace;
         font-size: 11px;
       }
+      .navigation-error {
+        max-width: 550px;
+        margin: clamp(32px, 12vh, 110px) auto 0;
+        padding: 0 24px;
+        user-select: text;
+      }
+      .navigation-error h1 {
+        margin: 0 0 12px;
+        font-size: 24px;
+      }
+      .navigation-error p {
+        margin: 0 0 12px;
+        color: #b8c0b4;
+        font-size: 14px;
+        overflow-wrap: anywhere;
+      }
+      .navigation-error code {
+        display: block;
+        margin-bottom: 20px;
+        color: #f3c3ba;
+        overflow-wrap: anywhere;
+      }
       .workbench {
         height: 30px;
         padding: 0 10px;
@@ -395,6 +417,14 @@
         <button class="workbench" id="workbench">工作台</button>
       </div>
     </div>
+
+    <section class="navigation-error" id="navigation-error" role="alert" hidden>
+      <h1>无法打开网页</h1>
+      <p id="navigation-error-message"></p>
+      <p id="navigation-error-url"></p>
+      <code id="navigation-error-code"></code>
+      <button class="workbench" id="navigation-retry" type="button">重试</button>
+    </section>
 
     <div class="download" id="download" style="display: none"></div>
 
