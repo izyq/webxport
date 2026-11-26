@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { badRequest, notFound } from '../api-errors.js'
 import { requireScope, requireSession } from '../auth.js'
+import { decryptString } from '../crypto.js'
 import { upsertEnvVars } from '../env-vars.js'
 import {
   many,
@@ -123,11 +124,20 @@ function publicEnvironment(
   }
 }
 
-function publicVar(row: EnvVarRow): { name: string; masked: string; updatedAt: number } {
+function listVars(deps: RouteDeps, environmentId: string, includeValue: boolean) {
+  const rows = many<EnvVarRow>(
+    deps.db,
+    'SELECT * FROM env_vars WHERE environment_id = @id ORDER BY name',
+    { id: environmentId },
+  )
   return {
-    name: row.name,
-    masked: `${'•'.repeat(8)}${row.hint}`,
-    updatedAt: row.updated_at,
+    vars: rows.map((row) => ({
+      name: row.name,
+      updatedAt: row.updated_at,
+      ...(includeValue
+        ? { value: decryptString(row.value_ciphertext, deps.config.masterKey) }
+        : { masked: `${'•'.repeat(8)}${row.hint}` }),
+    })),
   }
 }
 
@@ -221,19 +231,15 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: RouteDeps)
     return { ok: true }
   })
 
-  app.get('/api/environments/:id/vars', async (request) => {
+  app.get('/api/environments/:id/vars', async (request, reply) => {
     const auth = requireScope(request.auth, 'env:write')
     const params = request.params as { id: string }
     const environment = getEnvironment(deps.db, params.id, auth.user.id)
-    const rows = many<EnvVarRow>(
-      deps.db,
-      'SELECT * FROM env_vars WHERE environment_id = @id ORDER BY name',
-      { id: environment.id },
-    )
-    return { vars: rows.map(publicVar) }
+    reply.header('Cache-Control', 'no-store')
+    return listVars(deps, environment.id, auth.kind === 'session')
   })
 
-  app.put('/api/environments/:id/vars', async (request) => {
+  app.put('/api/environments/:id/vars', async (request, reply) => {
     const auth = requireScope(request.auth, 'env:write')
     const params = request.params as { id: string }
     const body = parseBody(varsSchema, request.body)
@@ -250,12 +256,8 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: RouteDeps)
       body.vars.map((item) => ({ name: item.name, value: item.value })),
     )
 
-    const rows = many<EnvVarRow>(
-      deps.db,
-      'SELECT * FROM env_vars WHERE environment_id = @id ORDER BY name',
-      { id: environment.id },
-    )
-    return { vars: rows.map(publicVar) }
+    reply.header('Cache-Control', 'no-store')
+    return listVars(deps, environment.id, auth.kind === 'session')
   })
 
   app.delete('/api/environments/:id/vars/:name', async (request) => {

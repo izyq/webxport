@@ -195,7 +195,7 @@ export function EnvironmentDetailPage(): React.JSX.Element {
             <div>
               <h2>环境变量</h2>
               <div className="small muted" style={{ marginTop: 3 }}>
-                工具里通过 {'{{ env.NAME }}'} 引用。如果工具写成 Authorization: Bearer {'{{ env.NAME }}'}，变量值只填 token，不要带 Bearer 前缀；值写入后不会再回显。
+                工具里通过 {'{{ env.NAME }}'} 引用。如果工具写成 Authorization: Bearer {'{{ env.NAME }}'}，变量值只填 token，不要带 Bearer 前缀。
               </div>
             </div>
           </div>
@@ -214,7 +214,7 @@ export function EnvironmentDetailPage(): React.JSX.Element {
               vars.map((variable) => (
                 <div className="kv-row vars" key={variable.name}>
                   <span className="mono">{variable.name}</span>
-                  <span className="mono muted">{variable.masked}</span>
+                  <span className="mono env-var-value">{variable.value}</span>
                   <span className="small muted">{formatTime(variable.updatedAt)}</span>
                   <div className="row">
                     <button
@@ -222,7 +222,7 @@ export function EnvironmentDetailPage(): React.JSX.Element {
                       type="button"
                       onClick={() => {
                         setEditingVar(variable)
-                        setEditValue('')
+                        setEditValue(variable.value)
                         setEditError(null)
                       }}
                     >
@@ -246,10 +246,12 @@ export function EnvironmentDetailPage(): React.JSX.Element {
                 value={varName}
                 onChange={(event) => setVarName(event.target.value)}
               />
-              <input
-                className="input input-mono"
+              <textarea
+                className="input input-mono env-var-input"
+                rows={1}
                 placeholder="值"
-                type="password"
+                aria-label="环境变量值"
+                spellCheck={false}
                 value={varValue}
                 onChange={(event) => setVarValue(event.target.value)}
               />
@@ -283,22 +285,19 @@ export function EnvironmentDetailPage(): React.JSX.Element {
               <button
                 className="btn btn-primary"
                 type="button"
-                disabled={editBusy || editValue === ''}
+                disabled={editBusy || editValue === '' || editValue === editingVar.value}
                 onClick={() => void saveEditedVar()}
               >
-                {editBusy ? '保存中…' : '保存新值'}
+                {editBusy ? '保存中…' : '保存'}
               </button>
             </>
           }
         >
           {editError === null ? null : <Notice kind="error">{editError}</Notice>}
-          <Notice kind="info">
-            当前值不会回显。保存后立即覆盖旧值，正在使用它的工具下一次调用就会读到新值。
-          </Notice>
-          <Field label="新值">
-            <input
-              className="input input-mono"
-              type="password"
+          <Field label="值">
+            <textarea
+              className="textarea input-mono"
+              spellCheck={false}
               value={editValue}
               autoFocus
               onChange={(event) => setEditValue(event.target.value)}

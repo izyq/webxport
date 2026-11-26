@@ -18,7 +18,7 @@ export interface Environment {
 
 export interface EnvVar {
   name: string
-  masked: string
+  value: string
   updatedAt: number
 }
 

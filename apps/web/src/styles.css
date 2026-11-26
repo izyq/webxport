@@ -924,6 +924,15 @@ h3 {
   grid-template-columns: minmax(120px, 0.3fr) minmax(0, 1fr) 110px auto;
 }
 
+.env-var-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.env-var-input {
+  resize: vertical;
+}
+
 .block {
   display: block;
 }

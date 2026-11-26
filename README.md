@@ -146,7 +146,7 @@ curl -X PUT http://127.0.0.1:8787/api/environments/<环境 ID>/vars \
   -d '{"vars":[{"name":"ERP_TOKEN","value":"新令牌"}]}'
 ```
 
-变量按名称 upsert，值在服务端使用 AES-256-GCM 加密保存，接口只返回掩码。
+变量按名称 upsert，值在服务端使用 AES-256-GCM 加密保存。控制台登录后可以查看和编辑明文值，使用 `env:write` API Key 调用时返回掩码。
 
 如果工具里的请求头写成 `Authorization: Bearer {{ env.NAME }}`，环境变量的值只放 token 本身，不要再带 `Bearer` 前缀，否则会变成双前缀。
 
@@ -192,7 +192,7 @@ MCP 调用使用工具编辑器里的「标识」。标识区分大小写，长�
 
 ## 安全边界
 
-- 环境变量、录制 body、artifact 和 AI Key 都使用 AES-256-GCM 加密落盘，接口不回读明文。
+- 环境变量、录制 body、artifact 和 AI Key 都使用 AES-256-GCM 加密落盘。环境变量明文仅向所属用户的控制台登录会话回显。
 - 运行日志、错误片段和步骤轨迹会对环境变量值与凭证类请求头做脱敏。
 - 录制生成工具时会剥离 `Authorization`、`Cookie` 等凭证头，必须在工具里用 `{{ env.* }}` 显式绑定；发布前若引用的变量不存在会拒绝发布。
 - AI 摘要会截断大 body，并对凭证头值打码；录制中的业务数据会按配置发送给你选择的模型服务。

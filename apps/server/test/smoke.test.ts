@@ -206,6 +206,7 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     assert.equal(envResponse.response.status, 200)
     const environmentId = (envResponse.response.body as { environment: { id: string } })
       .environment.id
+    const varsPath = `/api/environments/${environmentId}/vars`
 
     const createTool = async (slug?: string): Promise<string> => {
       const { response } = await jsonCall(base, cookie, '/api/tools', 'POST', {
@@ -227,11 +228,17 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     const varsResponse = await jsonCall(
       base,
       cookie,
-      `/api/environments/${environmentId}/vars`,
+      varsPath,
       'PUT',
       { vars: [{ name: 'ERP_TOKEN', value: 'secret-token-123' }] },
     )
     assert.equal(varsResponse.response.status, 200)
+    const { vars: [savedVar] } = varsResponse.response.body as { vars: { value: string }[] }
+    assert.equal(savedVar?.value, 'secret-token-123')
+    const varsList = await fetch(`${base}${varsPath}`, { headers: { Cookie: cookie } })
+    assert.equal(varsList.status, 200)
+    assert.equal(varsList.headers.get('cache-control'), 'no-store')
+    assert.deepEqual(await varsList.json(), varsResponse.response.body)
 
     const pairing = await jsonCall(base, cookie, '/api/desktop/pairing-tokens', 'POST', {})
     assert.equal(pairing.response.status, 200)
@@ -526,14 +533,20 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     assert.equal(missingInput.isError, true)
     assert.match(firstText(missingInput.content), /缺少必填参数 status/)
 
-    const badVar = await jsonCall(
-      base,
-      cookie,
-      `/api/environments/${environmentId}/vars`,
-      'PUT',
-      { vars: [{ name: 'ERP_TOKEN', value: 'wrong-token-123' }] },
-    )
-    assert.equal(badVar.response.status, 200)
+    const keyHeaders = { Authorization: `Bearer ${apiKey}` }
+    const badVar = await fetch(`${base}${varsPath}`, {
+      method: 'PUT',
+      headers: { ...keyHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ vars: [{ name: 'ERP_TOKEN', value: 'wrong-token-123' }] }),
+    })
+    assert.equal(badVar.status, 200)
+    const maskedVars = (await badVar.json()) as { vars: { masked: string; value?: string }[] }
+    const maskedToken = maskedVars.vars.find((variable) => variable.masked === '••••••••-123')
+    assert.ok(maskedToken)
+    assert.ok(maskedVars.vars.every((variable) => !Object.hasOwn(variable, 'value')))
+    const keyVarsList = await fetch(`${base}${varsPath}`, { headers: keyHeaders })
+    assert.equal(keyVarsList.status, 200)
+    assert.deepEqual(await keyVarsList.json(), maskedVars)
     const authFailure = await client.callTool({ name: slug, arguments: { status: 'paid' } })
     assert.equal(authFailure.isError, true)
     assert.match(firstText(authFailure.content), /401/)
@@ -541,7 +554,7 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     const restore = await jsonCall(
       base,
       cookie,
-      `/api/environments/${environmentId}/vars`,
+      varsPath,
       'PUT',
       { vars: [{ name: 'ERP_TOKEN', value: 'secret-token-123' }] },
     )
