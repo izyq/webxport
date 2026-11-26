@@ -27,7 +27,7 @@ const server = createServer(async (request, response) => {
   const seen = requests.filter((item) => item.url.pathname === url.pathname).length
   response.setHeader('Content-Type', 'application/json')
   if (url.pathname === '/redirect') {
-    response.writeHead(302, { Location: base.replace('127.0.0.1', 'localhost') + '/never' })
+    response.writeHead(302, { Location: base + '/never' })
     response.end()
   } else if (url.pathname === '/binary') {
     response.setHeader('Content-Type', 'application/octet-stream')
@@ -91,7 +91,7 @@ function poll(): ToolSpec['steps'][number] {
 function run(definition: ToolSpec, overrides: Partial<RunToolOptions> = {}) {
   return executeTool({
     spec: definition, inputs: {}, env: {}, deps: createSystemDeps(),
-    policy: { allowedOrigins: [base], allowPrivateNetwork: true, maxRedirects: 5, maxResponseBytes: 1000 },
+    policy: { maxRedirects: 5, maxResponseBytes: 1000 },
     ...overrides,
   })
 }
@@ -203,7 +203,7 @@ test('轮询源首个响应已满足条件时直接执行一次 post', async () 
   assert.deepEqual(result.steps[1]?.extracted, { value: 1 })
 })
 
-test('ctx.fetch 支持错误响应，并执行白名单、重定向、响应大小和私网规则', async () => {
+test('ctx.fetch 支持错误响应、重定向和响应大小限制', async () => {
   const first = step('s1', '/fetch-result', { pre: { code: `
     const origin = ${JSON.stringify(base)}
     const rejected = async (url, pattern) => {
@@ -212,20 +212,15 @@ test('ctx.fetch 支持错误响应，并执行白名单、重定向、响应大�
     }
     const result = await ctx.fetch(origin + '/bad-json')
     ctx.assert(result.status === 502 && !result.ok && result.text() === 'unstructured error')
-    ctx.assert(await rejected(origin.replace('127.0.0.1', 'localhost'), /白名单/))
-    ctx.assert(await rejected(origin + '/redirect', /白名单/))
+    const redirected = await ctx.fetch(origin + '/redirect')
+    ctx.assert(redirected.status === 200 && redirected.json().url === '/never')
     ctx.assert(await rejected(origin + '/large', /超过限制/))
     const binary = await ctx.fetch(origin + '/binary')
     ctx.assert(binary.body === null && binary.json() === null)
   ` } })
   const result = await run(spec([first]))
   assert.ok(result.ok, !result.ok && result.error.message)
-  const denied = await run(spec([step('s1', '/private', { pre: { code: 'await ctx.fetch(ctx.request.url)' } })]), {
-    policy: { allowedOrigins: [base], allowPrivateNetwork: false, maxRedirects: 5, maxResponseBytes: 1000 },
-  })
-  assert.ok(!denied.ok && denied.error instanceof ScriptError)
-  assert.match(denied.error.message, /内网地址/)
-  assert.ok(requests.every(({ url }) => url.pathname !== '/never' && url.pathname !== '/private'))
+  assert.ok(requests.some(({ url }) => url.pathname === '/never'))
 })
 
 test('二进制请求和响应在脚本里显示为 null，原二进制请求照常发送', async () => {

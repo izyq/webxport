@@ -465,7 +465,7 @@ export class BrowserManager {
         Authorization: `Bearer ${deviceToken}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ name, startUrl, allowedOrigins: origins }),
+      body: JSON.stringify({ name, startUrl }),
     })
     if (!response.ok) throw await responseError(response)
     const payload = (await response.json()) as { environment?: { id?: unknown } }

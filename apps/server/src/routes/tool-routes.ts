@@ -237,7 +237,7 @@ function toolDetail(deps: RouteDeps, tool: ToolRow): {
   tool: ReturnType<typeof publicTool>
   draftSpec: ToolSpec | null
   envVarNames: string[]
-  environment: { id: string; name: string; startUrl: string; allowedOrigins: string[]; allowPrivateNetwork: boolean }
+  environment: { id: string; name: string; startUrl: string }
 } {
   const environment = getEnvironment(deps.db, tool.environment_id, tool.user_id)
   const envVars = many<EnvVarRow>(
@@ -253,8 +253,6 @@ function toolDetail(deps: RouteDeps, tool: ToolRow): {
       id: environment.id,
       name: environment.name,
       startUrl: environment.start_url,
-      allowedOrigins: JSON.parse(environment.allowed_origins) as string[],
-      allowPrivateNetwork: environment.allow_private_network === 1,
     },
   }
 }

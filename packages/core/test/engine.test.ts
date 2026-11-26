@@ -3,7 +3,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import test from 'node:test'
 import { once } from 'node:events'
 import {
-  EgressBlockedError,
   UpstreamHttpError,
   createSystemDeps,
   executeTool,
@@ -25,7 +24,7 @@ async function startFixture(): Promise<Fixture> {
   const handler = (request: IncomingMessage, response: ServerResponse): void => {
     const url = new URL(request.url ?? '/', 'http://fixture.local')
     if (url.pathname === '/redirect-out') {
-      response.writeHead(302, { Location: `${base.replace('127.0.0.1', 'localhost')}/files/t1` })
+      response.writeHead(302, { Location: `${base}/api/orders` })
       response.end()
       return
     }
@@ -91,10 +90,8 @@ async function startFixture(): Promise<Fixture> {
 
 let fixture: Fixture | undefined
 
-function policy(base: string, overrides: Partial<HttpPolicy> = {}): HttpPolicy {
+function policy(overrides: Partial<HttpPolicy> = {}): HttpPolicy {
   return {
-    allowedOrigins: [base],
-    allowPrivateNetwork: true,
     maxRedirects: 5,
     maxResponseBytes: 5 * 1024 * 1024,
     ...overrides,
@@ -190,7 +187,7 @@ test('多步流程：抽取、绑定、轮询、文件输出', async () => {
     spec: specFor(fixture.base),
     inputs: { status: 'paid' },
     env: { ERP_TOKEN: 'secret-token-123' },
-    policy: policy(fixture.base),
+    policy: policy(),
     deps: createSystemDeps(),
   })
   assert.equal(result.ok, true, result.ok ? '' : result.error.message)
@@ -212,7 +209,7 @@ test('上游 401 返回可读错误并保留步骤轨迹', async () => {
     spec: specFor(fixture.base),
     inputs: { status: 'paid' },
     env: { ERP_TOKEN: 'wrong-token-123' },
-    policy: policy(fixture.base),
+    policy: policy(),
     deps: createSystemDeps(),
   })
   assert.equal(result.ok, false)
@@ -225,21 +222,7 @@ test('上游 401 返回可读错误并保留步骤轨迹', async () => {
   assert.match(result.error.message, /query/)
 })
 
-test('不在白名单的 origin 被拒绝，且不会重试', async () => {
-  assert.ok(fixture !== undefined)
-  const result = await executeTool({
-    spec: specFor(fixture.base),
-    inputs: { status: 'paid' },
-    env: { ERP_TOKEN: 'secret-token-123' },
-    policy: policy('http://example.invalid'),
-    deps: createSystemDeps(),
-  })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.ok(result.error instanceof EgressBlockedError)
-})
-
-test('重定向到未授权 origin 时第二跳被拦截', async () => {
+test('重定向会被跟随', async () => {
   assert.ok(fixture !== undefined)
   const spec: ToolSpec = {
     version: 1,
@@ -258,7 +241,7 @@ test('重定向到未授权 origin 时第二跳被拦截', async () => {
         request: {
           method: 'GET',
           url: `${fixture.base}/redirect-out`,
-          headers: [],
+          headers: [['Authorization', 'Bearer secret-token-123']],
           body: null,
         },
         extract: {},
@@ -270,42 +253,12 @@ test('重定向到未授权 origin 时第二跳被拦截', async () => {
     spec,
     inputs: {},
     env: {},
-    policy: policy(fixture.base),
+    policy: policy(),
     deps: createSystemDeps(),
   })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.ok(result.error instanceof EgressBlockedError)
-})
-
-test('未显式开启时拒绝私网地址', async () => {
-  assert.ok(fixture !== undefined)
-  const result = await executeTool({
-    spec: specFor(fixture.base),
-    inputs: { status: 'paid' },
-    env: { ERP_TOKEN: 'secret-token-123' },
-    policy: policy(fixture.base, { allowPrivateNetwork: false }),
-    deps: createSystemDeps(),
-  })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.ok(result.error instanceof EgressBlockedError)
-})
-
-test('域名解析到私网时保留具体的出口拦截错误', async () => {
-  assert.ok(fixture !== undefined)
-  const address = fixture.server.address()
-  if (address === null || typeof address === 'string') throw new Error('fixture 未绑定端口')
-  const localhostBase = `http://localhost:${address.port}`
-  const result = await executeTool({
-    spec: specFor(localhostBase),
-    inputs: { status: 'paid' },
-    env: { ERP_TOKEN: 'secret-token-123' },
-    policy: policy(localhostBase, { allowPrivateNetwork: false }),
-    deps: createSystemDeps(),
-  })
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.ok(result.error instanceof EgressBlockedError, result.error.message)
-  assert.match(result.error.message, /内网|允许内网/)
+  assert.equal(result.ok, true, result.ok ? '' : result.error.message)
+  if (!result.ok) return
+  assert.equal(result.output.kind, 'json')
+  if (result.output.kind !== 'json') return
+  assert.deepEqual(result.output.value, { data: [{ id: 'o1' }, { id: 'o2' }] })
 })

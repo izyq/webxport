@@ -22,7 +22,6 @@ const createEnvironmentSchema = z
   .object({
     name: z.string().min(1).max(100),
     startUrl: z.string().min(1),
-    allowedOrigins: z.array(z.string().min(1)).min(1).max(100),
   })
   .strict()
 
@@ -120,8 +119,6 @@ export function registerDesktopRoutes(app: FastifyInstance, deps: RouteDeps): vo
     const row = createEnvironmentRow(deps.db, device.user_id, {
       name: body.name,
       startUrl: body.startUrl,
-      allowedOrigins: body.allowedOrigins,
-      allowPrivateNetwork: false,
     })
     return {
       environment: { id: row.id, name: row.name, startUrl: row.start_url },

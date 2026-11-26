@@ -127,7 +127,7 @@ test('AI 脚本生成只检查语法，运行可取令牌、加密写回并在�
   const cookies = { wx_session: session.value }
 
   const env = await app.inject({ method: 'POST', url: '/api/environments', cookies, payload: {
-    name: 'ERP', startUrl: origin, allowPrivateNetwork: true,
+    name: 'ERP', startUrl: origin,
   } })
   assert.equal(env.statusCode, 200, env.body)
   const environmentId = env.json<{ environment: { id: string } }>().environment.id

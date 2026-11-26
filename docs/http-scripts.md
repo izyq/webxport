@@ -109,7 +109,7 @@ ctx.setHeader('Authorization', 'Bearer ' + token)
 - 二进制请求体的 `body` 是 `null`。脚本不修改它时，原始字节照常发送；脚本如果把它设成字符串，则按 UTF-8 文本发送。
 - 修改请求体后，`Content-Length` 会由 HTTP 层重新计算；`Content-Type` 不会自动改变，需要时自己 `ctx.setHeader`。
 - `Host`、`Content-Length`、`Accept-Encoding` 等逐跳请求头会被现有 HTTP 层过滤，脚本设置它们不会生效。
-- 修改后的 URL 仍然受环境的 `allowedOrigins`、私网开关、重定向逐跳校验约束。
+- 修改后的 URL 仍然受 http/https 协议校验、重定向次数和响应大小限制约束。
 
 ### 3.2 `ctx.response`：响应，只读
 
@@ -187,12 +187,12 @@ const response = await ctx.fetch(url, {
 行为：
 
 - **4xx/5xx 不抛异常**，正常返回对象；请检查 `response.ok` 或 `status`。
-- 网络错误、白名单拒绝、私网拦截、响应过大等会抛异常，可以用 `try/catch` 捕获。
-- 使用与主请求相同的环境策略：`allowedOrigins`、`allowPrivateNetwork`、重定向逐跳校验、响应大小限制。
+- 网络错误、响应过大等会抛异常，可以用 `try/catch` 捕获。
+- 使用与主请求相同的协议校验、重定向次数和响应大小限制。
 - `ctx.fetch` 不自动重试，也不自动保存 Cookie；每次调用都是独立请求。需要 Cookie 时自己从 `response.headers['set-cookie']` 读取，并在后续请求头里带上。
 - `ctx.fetch` 不会自动带上主请求的 `Authorization` 等头，需要自己设置。
 - `ctx.fetch` 的耗时计入脚本 10 秒上限和工具总超时。
-- **token 接口的域名也必须在环境的允许域名里**；如果是内网地址，还要在环境里打开「允许访问内网地址」。
+- 目标地址不做域名或网段限制，token 接口可以直接请求其他域名。
 
 ### 3.6 `ctx.crypto`
 
@@ -270,7 +270,7 @@ ctx.setHeader('X-Sign', signature)
 
 ```js
 if (!ctx.env.ACCESS_TOKEN) {
-  // 同源接口示例；跨域时把 token 域名加入环境的允许域名
+  // 同源接口示例
   const tokenUrl = ctx.request.url.replace(/\/[^/]*$/, '/token')
   const response = await ctx.fetch(tokenUrl, {
     method: 'POST',
@@ -293,7 +293,7 @@ ctx.setHeader('Authorization', 'Bearer ' + ctx.env.ACCESS_TOKEN)
 
 要点：
 
-- 取 token 的请求也走环境白名单；token 接口在另一个域名时，先把那个域名加入环境的允许域名。
+- 取 token 的请求可以直接访问其他域名。
 - `ctx.env.set` 写回后，本次运行后面的步骤和下一次调用都能读到。
 - 当前请求的 `{{ env.ACCESS_TOKEN }}` 在预脚本前已经解析，所以这里用 `ctx.setHeader`。
 - 预脚本在每次重试/轮询都会跑；用 `if (!ctx.env.ACCESS_TOKEN)` 避免每次都取。
@@ -377,7 +377,7 @@ return { refreshed: true }
 | 二进制请求体 | `ctx.request.body` 为 `null`，脚本不修改时按原字节发送 |
 | 二进制响应 | `body` / `data` / `json()` / `text()` 为 `null` |
 | 逐跳请求头 | `Host`、`Content-Length`、`Accept-Encoding` 等会被过滤 |
-| 网络 | 只能通过 `ctx.fetch`，并受环境白名单、私网开关、重定向和响应大小限制 |
+| 网络 | 只能通过 `ctx.fetch`，并受协议、重定向次数和响应大小限制 |
 
 脚本抛错、超时、返回非 JSON 对象、输出过大或日志超限，都会让**当前步骤失败**，不会静默跳过，也不会自动重试脚本本身。
 
@@ -413,10 +413,8 @@ return { refreshed: true }
 
 常见原因：
 
-- token 接口的域名不在环境的「允许访问的域名」里。
-- 目标解析到内网/回环地址，但环境没有打开「允许访问内网地址」。
 - URL 不是 http(s)。
-- 响应超过环境/工具限制。
+- 响应超过工具限制。
 
 错误信息会指出具体原因；把域名加到环境里即可。
 

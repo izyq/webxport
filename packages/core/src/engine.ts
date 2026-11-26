@@ -1,11 +1,11 @@
 import {
-  EgressBlockedError,
   ExtractError,
   ResponseTooLargeError,
   RunTimeoutError,
   ScriptError,
   TemplateError,
   ToolRunError,
+  UnsupportedUrlError,
   UpstreamHttpError,
   WebxportError,
 } from './errors.js'
@@ -262,7 +262,7 @@ async function requestWithRetry(
         error instanceof RunTimeoutError ||
         error instanceof UpstreamHttpError ||
         error instanceof ExtractError ||
-        error instanceof EgressBlockedError ||
+        error instanceof UnsupportedUrlError ||
         error instanceof ResponseTooLargeError
       ) {
         throw error

@@ -55,8 +55,6 @@ export interface EnvironmentRow {
   user_id: string
   name: string
   start_url: string
-  allowed_origins: string
-  allow_private_network: number
   created_at: number
   updated_at: number
 }
@@ -247,8 +245,6 @@ CREATE TABLE IF NOT EXISTS environments (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   start_url TEXT NOT NULL,
-  allowed_origins TEXT NOT NULL,
-  allow_private_network INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -405,8 +401,18 @@ CREATE INDEX IF NOT EXISTS idx_run_steps_run ON run_steps(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_analysis_recording ON analysis_sessions(recording_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_analysis_user ON analysis_sessions(user_id, created_at);
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 `
+
+/** 旧版本环境表存有出口白名单和私网开关，取消限制后移除这两列。 */
+function dropLegacyEnvironmentColumns(db: Db): void {
+  const columns = db.prepare('PRAGMA table_info(environments)').all() as { name: string }[]
+  for (const name of ['allowed_origins', 'allow_private_network']) {
+    if (columns.some((column) => column.name === name)) {
+      db.exec(`ALTER TABLE environments DROP COLUMN ${name}`)
+    }
+  }
+}
 
 export function openDatabase(file: string): Db {
   const db = new Database(file)
@@ -414,6 +420,7 @@ export function openDatabase(file: string): Db {
   db.pragma('foreign_keys = ON')
   db.pragma('busy_timeout = 5000')
   db.exec(SCHEMA)
+  dropLegacyEnvironmentColumns(db)
   return db
 }
 

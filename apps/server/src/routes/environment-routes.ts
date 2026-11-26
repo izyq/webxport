@@ -20,8 +20,6 @@ const createSchema = z
   .object({
     name: z.string().min(1).max(100),
     startUrl: z.string().min(1),
-    allowedOrigins: z.array(z.string().min(1)).optional(),
-    allowPrivateNetwork: z.boolean().optional(),
   })
   .strict()
 
@@ -29,8 +27,6 @@ const patchSchema = z
   .object({
     name: z.string().min(1).max(100).optional(),
     startUrl: z.string().min(1).optional(),
-    allowedOrigins: z.array(z.string().min(1)).optional(),
-    allowPrivateNetwork: z.boolean().optional(),
   })
   .strict()
 
@@ -50,7 +46,7 @@ const varsSchema = z
   })
   .strict()
 
-export function normalizeOrigin(raw: string): string {
+function normalizeOrigin(raw: string): string {
   let url: URL
   try {
     url = new URL(raw)
@@ -66,51 +62,31 @@ export function normalizeOrigin(raw: string): string {
 export interface CreateEnvironmentInput {
   readonly name: string
   readonly startUrl: string
-  readonly allowedOrigins: readonly string[] | undefined
-  readonly allowPrivateNetwork: boolean
 }
 
-/** 创建环境，供控制台和桌面端共用；origins 为空时只允许 startUrl 的 origin。 */
+/** 创建环境，供控制台和桌面端共用。 */
 export function createEnvironmentRow(
   db: RouteDeps['db'],
   userId: string,
   input: CreateEnvironmentInput,
 ): EnvironmentRow {
-  startUrlOrigin(input.startUrl)
-  const allowedOrigins =
-    input.allowedOrigins === undefined || input.allowedOrigins.length === 0
-      ? [startUrlOrigin(input.startUrl)]
-      : input.allowedOrigins.map(normalizeOrigin)
+  normalizeOrigin(input.startUrl)
   const now = Date.now()
   const id = randomUUID()
   run(
     db,
-    `INSERT INTO environments (id, user_id, name, start_url, allowed_origins, allow_private_network, created_at, updated_at)
-     VALUES (@id, @userId, @name, @startUrl, @allowedOrigins, @allowPrivateNetwork, @createdAt, @updatedAt)`,
+    `INSERT INTO environments (id, user_id, name, start_url, created_at, updated_at)
+     VALUES (@id, @userId, @name, @startUrl, @createdAt, @updatedAt)`,
     {
       id,
       userId,
       name: input.name,
       startUrl: input.startUrl,
-      allowedOrigins: JSON.stringify([...new Set(allowedOrigins)]),
-      allowPrivateNetwork: input.allowPrivateNetwork ? 1 : 0,
       createdAt: now,
       updatedAt: now,
     },
   )
   return getEnvironment(db, id, userId)
-}
-
-function startUrlOrigin(raw: string): string {
-  return normalizeOrigin(raw)
-}
-
-function parseOrigins(row: EnvironmentRow): string[] {
-  const parsed: unknown = JSON.parse(row.allowed_origins)
-  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== 'string')) {
-    throw new Error(`环境 ${row.id} 的 allowedOrigins 数据损坏`)
-  }
-  return parsed as string[]
 }
 
 function getEnvironment(db: RouteDeps['db'], id: string, userId: string): EnvironmentRow {
@@ -131,8 +107,6 @@ function publicEnvironment(
   id: string
   name: string
   startUrl: string
-  allowedOrigins: string[]
-  allowPrivateNetwork: boolean
   varCount: number
   toolCount: number
   createdAt: number
@@ -142,8 +116,6 @@ function publicEnvironment(
     id: row.id,
     name: row.name,
     startUrl: row.start_url,
-    allowedOrigins: parseOrigins(row),
-    allowPrivateNetwork: row.allow_private_network === 1,
     varCount,
     toolCount,
     createdAt: row.created_at,
@@ -200,8 +172,6 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: RouteDeps)
     const row = createEnvironmentRow(deps.db, user.id, {
       name: body.name,
       startUrl: body.startUrl,
-      allowedOrigins: body.allowedOrigins,
-      allowPrivateNetwork: body.allowPrivateNetwork === true,
     })
     return { environment: publicEnvironment(row, 0, 0) }
   })
@@ -221,30 +191,18 @@ export function registerEnvironmentRoutes(app: FastifyInstance, deps: RouteDeps)
     const params = request.params as { id: string }
     const body = parseBody(patchSchema, request.body)
     const current = getEnvironment(deps.db, params.id, user.id)
-    const allowedOrigins =
-      body.allowedOrigins === undefined
-        ? parseOrigins(current)
-        : [...new Set(body.allowedOrigins.map(normalizeOrigin))]
     if (current.start_url !== (body.startUrl ?? current.start_url)) {
-      startUrlOrigin(body.startUrl ?? current.start_url)
+      normalizeOrigin(body.startUrl ?? current.start_url)
     }
     run(
       deps.db,
-      `UPDATE environments SET name = @name, start_url = @startUrl, allowed_origins = @allowedOrigins,
-       allow_private_network = @allowPrivateNetwork, updated_at = @updatedAt
+      `UPDATE environments SET name = @name, start_url = @startUrl, updated_at = @updatedAt
        WHERE id = @id AND user_id = @userId`,
       {
         id: current.id,
         userId: user.id,
         name: body.name ?? current.name,
         startUrl: body.startUrl ?? current.start_url,
-        allowedOrigins: JSON.stringify(allowedOrigins),
-        allowPrivateNetwork:
-          body.allowPrivateNetwork === undefined
-            ? current.allow_private_network
-            : body.allowPrivateNetwork
-              ? 1
-              : 0,
         updatedAt: Date.now(),
       },
     )

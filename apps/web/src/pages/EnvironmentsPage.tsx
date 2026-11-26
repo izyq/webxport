@@ -11,7 +11,6 @@ export function EnvironmentsPage(): React.JSX.Element {
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [startUrl, setStartUrl] = useState('')
-  const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
   const [busy, setBusy] = useState(false)
   const [modalError, setModalError] = useState<string | null>(null)
 
@@ -39,12 +38,11 @@ export function EnvironmentsPage(): React.JSX.Element {
       const response = await apiRequest<{ environment: Environment }>(
         '/api/environments',
         'POST',
-        { name, startUrl, allowPrivateNetwork },
+        { name, startUrl },
       )
       setCreating(false)
       setName('')
       setStartUrl('')
-      setAllowPrivateNetwork(false)
       navigate(`/environments/${response.environment.id}`)
     } catch (createError) {
       setModalError(messageOf(createError))
@@ -67,7 +65,7 @@ export function EnvironmentsPage(): React.JSX.Element {
     <div className="page">
       <PageHeader
         title="环境"
-        subtitle="每个环境代表一个被录制的系统，包含独立的允许域名和登录态变量。"
+        subtitle="每个环境代表一个被录制的系统，包含独立的登录态变量。"
         actions={
           <button className="btn btn-primary" type="button" onClick={() => setCreating(true)}>
             新建环境
@@ -80,7 +78,7 @@ export function EnvironmentsPage(): React.JSX.Element {
       ) : environments.length === 0 ? (
         <div className="panel">
           <EmptyState title="还没有环境">
-            先创建一个环境，把允许访问的域名和登录态变量放进去，然后开始录制。
+            先创建一个环境，把登录态变量放进去，然后开始录制。
           </EmptyState>
         </div>
       ) : (
@@ -90,7 +88,6 @@ export function EnvironmentsPage(): React.JSX.Element {
               <tr>
                 <th>名称</th>
                 <th>起始地址</th>
-                <th>允许域名</th>
                 <th className="num">变量</th>
                 <th className="num">工具</th>
                 <th>更新时间</th>
@@ -106,14 +103,8 @@ export function EnvironmentsPage(): React.JSX.Element {
                 >
                   <td>
                     <strong>{environment.name}</strong>
-                    {environment.allowPrivateNetwork ? (
-                      <span className="chip muted" style={{ marginLeft: 8 }}>
-                        允许内网
-                      </span>
-                    ) : null}
                   </td>
                   <td className="mono">{environment.startUrl}</td>
-                  <td className="mono muted">{environment.allowedOrigins.join('  ')}</td>
                   <td className="num">{environment.varCount}</td>
                   <td className="num">{environment.toolCount}</td>
                   <td className="small muted">{formatTime(environment.updatedAt)}</td>
@@ -165,7 +156,7 @@ export function EnvironmentsPage(): React.JSX.Element {
               autoFocus
             />
           </Field>
-          <Field label="起始地址" hint="录制窗口会打开这个地址，它的 origin 会自动加入允许域名。">
+          <Field label="起始地址" hint="录制窗口会打开这个地址。">
             <input
               className="input input-mono"
               value={startUrl}
@@ -173,19 +164,6 @@ export function EnvironmentsPage(): React.JSX.Element {
               onChange={(event) => setStartUrl(event.target.value)}
             />
           </Field>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={allowPrivateNetwork}
-              onChange={(event) => setAllowPrivateNetwork(event.target.checked)}
-            />
-            <span>
-              允许访问内网地址
-              <span className="small muted block">
-                目标解析到 127.0.0.1、10.x 等私网网段时需要开启。
-              </span>
-            </span>
-          </label>
         </Modal>
       ) : null}
     </div>

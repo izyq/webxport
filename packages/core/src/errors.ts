@@ -59,12 +59,12 @@ export class InputValidationError extends WebxportError {
   }
 }
 
-/** 目标地址不在环境白名单内，或解析到禁止的内网地址。 */
-export class EgressBlockedError extends WebxportError {
+/** 请求地址不是可重放的 http/https 地址。 */
+export class UnsupportedUrlError extends WebxportError {
   readonly url: string
 
   constructor(url: string, message: string) {
-    super('EGRESS_BLOCKED', `${message}（${url}）`, undefined)
+    super('UNSUPPORTED_URL', `${message}（${url}）`, undefined)
     this.url = url
   }
 }

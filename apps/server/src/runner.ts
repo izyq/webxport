@@ -62,14 +62,6 @@ export interface RunnerResult {
   readonly durationMs: number
 }
 
-function parseOrigins(environment: EnvironmentRow): string[] {
-  const parsed: unknown = JSON.parse(environment.allowed_origins)
-  if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== 'string')) {
-    throw new Error(`环境 ${environment.id} 的 allowed_origins 数据损坏`)
-  }
-  return parsed as string[]
-}
-
 function loadEnv(
   deps: RunnerDeps,
   environmentId: string,
@@ -159,8 +151,6 @@ export async function runTool(deps: RunnerDeps, request: RunToolRequest): Promis
       inputs: request.inputs,
       env,
       policy: {
-        allowedOrigins: parseOrigins(environment),
-        allowPrivateNetwork: environment.allow_private_network === 1,
         maxRedirects: 5,
         maxResponseBytes:
           request.spec.output.kind === 'artifact'

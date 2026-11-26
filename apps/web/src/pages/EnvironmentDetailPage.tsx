@@ -16,8 +16,6 @@ export function EnvironmentDetailPage(): React.JSX.Element {
 
   const [name, setName] = useState('')
   const [startUrl, setStartUrl] = useState('')
-  const [originsText, setOriginsText] = useState('')
-  const [allowPrivateNetwork, setAllowPrivateNetwork] = useState(false)
 
   const [varName, setVarName] = useState('')
   const [varValue, setVarValue] = useState('')
@@ -32,8 +30,6 @@ export function EnvironmentDetailPage(): React.JSX.Element {
     setEnvironment(next)
     setName(next.name)
     setStartUrl(next.startUrl)
-    setOriginsText(next.allowedOrigins.join('\n'))
-    setAllowPrivateNetwork(next.allowPrivateNetwork)
   }
 
   const load = async (): Promise<void> => {
@@ -58,14 +54,10 @@ export function EnvironmentDetailPage(): React.JSX.Element {
     setError(null)
     setNotice(null)
     try {
-      const allowedOrigins = originsText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line !== '')
       const response = await apiRequest<{ environment: Environment }>(
         `/api/environments/${id}`,
         'PATCH',
-        { name, startUrl, allowedOrigins, allowPrivateNetwork },
+        { name, startUrl },
       )
       applyEnvironment(response.environment)
       setNotice('环境已保存')
@@ -195,30 +187,6 @@ export function EnvironmentDetailPage(): React.JSX.Element {
                 />
               </Field>
             </div>
-            <Field
-              label="允许访问的域名"
-              hint="每行一个 origin，服务端重放只会访问这里的地址。重定向的每一跳都会重新校验。"
-            >
-              <textarea
-                className="textarea input-mono"
-                rows={4}
-                value={originsText}
-                onChange={(event) => setOriginsText(event.target.value)}
-              />
-            </Field>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={allowPrivateNetwork}
-                onChange={(event) => setAllowPrivateNetwork(event.target.checked)}
-              />
-              <span>
-                允许访问内网地址
-                <span className="small muted" style={{ display: 'block' }}>
-                  开启后不再拦截 127.0.0.1、10.x、192.168.x 等私网目标。
-                </span>
-              </span>
-            </label>
           </div>
         </section>
 

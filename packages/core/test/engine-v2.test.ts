@@ -73,8 +73,6 @@ test.after(async () => {
 
 function policy(): HttpPolicy {
   return {
-    allowedOrigins: [base],
-    allowPrivateNetwork: true,
     maxRedirects: 5,
     maxResponseBytes: 1024 * 1024,
   }

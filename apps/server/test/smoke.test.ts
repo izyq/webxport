@@ -202,15 +202,10 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     const envResponse = await jsonCall(base, cookie, '/api/environments', 'POST', {
       name: '测试 ERP',
       startUrl: fixture.base,
-      allowPrivateNetwork: true,
     })
     assert.equal(envResponse.response.status, 200)
     const environmentId = (envResponse.response.body as { environment: { id: string } })
       .environment.id
-    const environment = (
-      envResponse.response.body as { environment: { allowedOrigins: string[] } }
-    ).environment
-    assert.deepEqual(environment.allowedOrigins, [fixture.base])
 
     const createTool = async (slug?: string): Promise<string> => {
       const { response } = await jsonCall(base, cookie, '/api/tools', 'POST', {
@@ -257,7 +252,6 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
       body: JSON.stringify({
         name: '桌面端环境',
         startUrl: fixture.base,
-        allowedOrigins: [fixture.base],
       }),
     })
     assert.equal(deviceEnvResponse.status, 200)

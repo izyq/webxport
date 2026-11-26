@@ -1,18 +1,14 @@
-import { BlockList, isIP } from 'node:net'
-import { lookup as dnsLookup } from 'node:dns'
 import { Agent, fetch, type Dispatcher } from 'undici'
 import {
-  EgressBlockedError,
   ResponseTooLargeError,
   RunTimeoutError,
   ToolRunError,
+  UnsupportedUrlError,
   WebxportError,
 } from './errors.js'
 import type { JsonValue } from './spec.js'
 
 export interface HttpPolicy {
-  readonly allowedOrigins: readonly string[]
-  readonly allowPrivateNetwork: boolean
   readonly maxRedirects: number
   readonly maxResponseBytes: number
 }
@@ -48,41 +44,6 @@ const HOP_BY_HOP_HEADERS = new Set([
   'upgrade',
 ])
 
-const PRIVATE_ADDRESSES = new BlockList()
-
-for (const [address, prefix] of [
-  ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
-  ['192.0.0.0', 24],
-  ['192.168.0.0', 16],
-  ['198.18.0.0', 15],
-  ['224.0.0.0', 4],
-  ['240.0.0.0', 4],
-] as const) {
-  PRIVATE_ADDRESSES.addSubnet(address, prefix, 'ipv4')
-}
-
-PRIVATE_ADDRESSES.addAddress('::', 'ipv6')
-PRIVATE_ADDRESSES.addAddress('::1', 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fc00::', 7, 'ipv6')
-PRIVATE_ADDRESSES.addSubnet('fe80::', 10, 'ipv6')
-
-function normalizeAddress(address: string): { address: string; family: 'ipv4' | 'ipv6' } | null {
-  const family = isIP(address)
-  if (family === 4) return { address, family: 'ipv4' }
-  if (family !== 6) return null
-  const lower = address.toLowerCase()
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
-  if (mapped !== null) {
-    return { address: mapped[1] ?? '', family: 'ipv4' }
-  }
-  return { address: lower, family: 'ipv6' }
-}
-
 function findWebxportError(error: unknown): WebxportError | null {
   let current: unknown = error
   const seen = new Set<unknown>()
@@ -112,26 +73,7 @@ function describeFetchCause(error: unknown): string {
   return detail
 }
 
-function isPrivateAddress(address: string): boolean {
-  const normalized = normalizeAddress(address)
-  if (normalized === null) return true
-  return PRIVATE_ADDRESSES.check(normalized.address, normalized.family)
-}
-
-function normalizeOrigin(origin: string): string {
-  return new URL(origin).origin
-}
-
-export function isOriginAllowed(url: string, allowedOrigins: readonly string[]): boolean {
-  try {
-    const origin = new URL(url).origin
-    return allowedOrigins.some((allowed) => normalizeOrigin(allowed) === origin)
-  } catch {
-    return false
-  }
-}
-
-function assertUrlAllowed(url: string, policy: HttpPolicy): void {
+function assertHttpUrl(url: string): void {
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -139,66 +81,8 @@ function assertUrlAllowed(url: string, policy: HttpPolicy): void {
     throw new ToolRunError(null, `请求地址不是合法 URL：${url}`, error)
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new EgressBlockedError(url, `只允许 http/https 协议，当前是 ${parsed.protocol}`)
+    throw new UnsupportedUrlError(url, `只允许 http/https 协议，当前是 ${parsed.protocol}`)
   }
-  if (!isOriginAllowed(parsed.origin, policy.allowedOrigins)) {
-    throw new EgressBlockedError(
-      url,
-      `目标 origin ${parsed.origin} 不在环境白名单内（${policy.allowedOrigins.join(', ') || '空'}）`,
-    )
-  }
-  const literal = normalizeAddress(parsed.hostname.replace(/^\[|\]$/g, ''))
-  if (literal !== null && !policy.allowPrivateNetwork && isPrivateAddress(literal.address)) {
-    throw new EgressBlockedError(url, `目标解析到内网地址 ${literal.address}`)
-  }
-}
-
-type LookupCallback = (
-  error: NodeJS.ErrnoException | null,
-  address: string | ReadonlyArray<{ address: string; family: number }>,
-  family?: number,
-) => void
-
-function createGuardedAgent(policy: HttpPolicy): Agent {
-  const lookup = (hostname: string, options: { all?: boolean }, callback: LookupCallback): void => {
-    dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
-      if (error !== null) {
-        callback(error, '', 0)
-        return
-      }
-      const list = Array.isArray(addresses) ? addresses : [addresses]
-      if (list.length === 0) {
-        callback(new Error(`DNS 没有返回 ${hostname} 的地址`), '', 0)
-        return
-      }
-      if (!policy.allowPrivateNetwork) {
-        for (const entry of list) {
-          if (isPrivateAddress(entry.address)) {
-            callback(
-              new EgressBlockedError(
-                `http://${hostname}`,
-                `目标解析到内网地址 ${entry.address}。如果目标通过 VPN/代理访问，请在环境设置中开启「允许内网」`,
-              ),
-              '',
-              0,
-            )
-            return
-          }
-        }
-      }
-      const first = list[0]
-      if (first === undefined) {
-        callback(new Error(`DNS 没有返回 ${hostname} 的地址`), '', 0)
-        return
-      }
-      if (options.all === true) {
-        callback(null, list)
-        return
-      }
-      callback(null, first.address, first.family)
-    })
-  }
-  return new Agent({ connect: { lookup: lookup as never } })
 }
 
 function isRedirectStatus(status: number): boolean {
@@ -298,14 +182,14 @@ function buildRedirectRequest(
 
 /**
  * 按环境策略执行一次 HTTP 请求（含重定向跟随），不做业务层重试。
- * 所有出站请求都必须经过这里，保证白名单和私网拦截无法被绕过。
+ * 白名单和私网限制已取消，仅保留 http/https 协议校验和响应大小限制。
  */
 export async function performRequest(
   request: ResolvedHttpRequest,
   policy: HttpPolicy,
   cancellation?: AbortSignal,
 ): Promise<HttpResponseData> {
-  const agent = createGuardedAgent(policy)
+  const agent = new Agent()
   const timeout = AbortSignal.timeout(request.timeoutMs)
   const signal = cancellation === undefined ? timeout : AbortSignal.any([timeout, cancellation])
   try {
@@ -323,7 +207,7 @@ export async function performRequest(
     let redirects = 0
 
     for (;;) {
-      assertUrlAllowed(current.url, policy)
+      assertHttpUrl(current.url)
       const headers = current.headers
         .filter(([name]) => !HOP_BY_HOP_HEADERS.has(name.toLowerCase()))
         .map(([name, value]): [string, string] => [name, value])

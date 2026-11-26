@@ -11,7 +11,7 @@ code 是 async 函数体，可直接使用 await 和 return，无需包装为函
 - ctx.response 在 pre 是 null，post 中是只读的 {status,headers,body,data,json(),text()}。body/text() 是文本，data 是解析后的 JSON 或 null，json() 解析文本。二进制的 body/data、json()/text() 为 null。post 可检查错误状态的响应。
 - ctx.inputs、ctx.steps 是只读的工具输入与已完成步骤数据。
 - ctx.env.NAME 可读取环境变量，无需声明。ctx.env.set(name,value) 新建或更新变量，值转字符串，当前脚本可立即读到；脚本成功后加密保存，后续步骤和下次调用可读。当前请求模板在 pre 前已解析，如需使用新值，请调用 ctx.setHeader 等直接修改 ctx.request。
-- await ctx.fetch(url,{method,headers,body}) 是唯一网络出口。method 默认 GET，headers 是对象或键值对数组，body 是字符串。返回 {status,ok,headers,body,text(),json()}。HTTP 4xx/5xx 正常返回，网络或白名单错误抛异常，可 try/catch。请求须通过环境的 origin 白名单、私网、重定向及响应大小策略。
+- await ctx.fetch(url,{method,headers,body}) 是唯一网络出口。method 默认 GET，headers 是对象或键值对数组，body 是字符串。返回 {status,ok,headers,body,text(),json()}。HTTP 4xx/5xx 正常返回，网络错误抛异常，可 try/catch。请求只受 http/https 协议、重定向次数及响应大小限制。
 - ctx.crypto 提供 md5(data)、sha1(data)、sha256(data)、hmacSha256(key,data,encoding='hex')、base64Encode(data)、base64Decode(data)、urlEncode(data)、urlDecode(data)、randomHex(bytes)。
 - ctx.now() 返回毫秒时间戳。ctx.log(...)、console.log(...) 可记录调试信息。ctx.assert(condition,message) 断言失败时抛错。
 - return 的 JSON 对象直接成为步骤输出，覆盖同名 extract；无需声明 outputs 或 env。后续步骤可引用 {{ steps.stepId.键名 }}。可以省略 return。

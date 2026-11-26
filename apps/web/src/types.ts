@@ -10,8 +10,6 @@ export interface Environment {
   id: string
   name: string
   startUrl: string
-  allowedOrigins: string[]
-  allowPrivateNetwork: boolean
   varCount: number
   toolCount: number
   createdAt: number
@@ -100,8 +98,6 @@ export interface ToolEditorData {
     id: string
     name: string
     startUrl: string
-    allowedOrigins: string[]
-    allowPrivateNetwork: boolean
   }
   currentVersion: { id: string; version: number; createdAt: number } | null
 }

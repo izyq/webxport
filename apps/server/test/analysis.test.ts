@@ -261,7 +261,6 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     const envResponse = await jsonCall(base, cookie, '/api/environments', 'POST', {
       name: 'AI 测试 ERP',
       startUrl: erp.base,
-      allowPrivateNetwork: true,
     })
     const environmentId = (envResponse.response.body as { environment: { id: string } })
       .environment.id
