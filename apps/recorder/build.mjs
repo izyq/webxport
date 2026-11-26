@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 
 const dir = path.dirname(fileURLToPath(import.meta.url))
-const outdir = path.join(dir, 'dist')
+const outdir = path.resolve(dir, process.argv[2] ?? 'dist')
 
 await build({
   entryPoints: [

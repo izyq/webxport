@@ -123,6 +123,18 @@ pnpm dev:recorder
 
 首次启动填写服务端地址，然后在控制台完成配对。浏览器使用独立的 `webxport-browser` Profile，不会使用你日常浏览器的 Cookie；每次保存录制时选择归属环境，也可以当场新建一个环境。
 
+### 打包 Windows x64 免安装版
+
+构建机需要 Python 3.10+、`curl` 和上面列出的 Node.js、pnpm。在项目根目录运行 `pnpm install --frozen-lockfile` 后执行：
+
+```bash
+python3 scripts/package-win-x64.py
+```
+
+在 Windows 构建机上也可以用 `py -3 scripts/package-win-x64.py`。默认输出 `dist/WebXport-<版本>-win-x64.zip`，可用 `--output` 指定其他路径。运行时下载缓存在 `dist/.win-x64-cache/`，每次使用前都会验证 SHA-256。
+
+ZIP 包含桌面录制器、本地服务端和控制台。解压后运行 `Start-Local-Server.cmd`，再打开 `WebXport.exe` 并连接 `http://127.0.0.1:8787`。使用已有服务时，可以直接打开 `WebXport.exe` 配置服务地址。
+
 ## 环境变量 API
 
 外部系统可以用带 `env:write` 权限的 API Key 批量刷新令牌，不需要登录控制台：
