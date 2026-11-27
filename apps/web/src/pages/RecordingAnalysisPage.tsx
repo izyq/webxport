@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { JsonValue } from '@webxport/core/browser'
 import { apiRequest, messageOf, shortPath } from '../api'
+import { ExchangeSelectionActions } from '../components/ExchangeSelectionActions'
 import {
   BackLink,
   EmptyState,
@@ -19,6 +20,8 @@ import type {
   Recording,
 } from '../types'
 import { stepUrlText } from './tool-editor/helpers'
+
+const MAX_ANALYSIS_REQUESTS = 200
 
 function initialAnswers(
   questions: readonly AnalysisQuestion[],
@@ -244,6 +247,10 @@ export function RecordingAnalysisPage(): React.JSX.Element {
       setError('至少选择一个请求再开始分析')
       return
     }
+    if (exchangeIds.length > MAX_ANALYSIS_REQUESTS) {
+      setError(`单次最多分析 ${MAX_ANALYSIS_REQUESTS} 个请求，请减少勾选项。`)
+      return
+    }
     setStarting(true)
     setError(null)
     setNotice(null)
@@ -322,6 +329,8 @@ export function RecordingAnalysisPage(): React.JSX.Element {
   const plan = session?.plan ?? null
   const spec = session?.spec ?? null
   const showSelection = session === null || session.status === 'failed'
+  const exceedsAnalysisLimit = selected.size > MAX_ANALYSIS_REQUESTS
+  const canAnalyze = !starting && selected.size > 0 && !exceedsAnalysisLimit
 
   return (
     <div className="page">
@@ -338,7 +347,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
               <button
                 className="btn"
                 type="button"
-                disabled={starting || selected.size === 0}
+                disabled={showSelection ? !canAnalyze : starting || selected.size === 0}
                 onClick={() => {
                   if (!window.confirm('重新分析会生成一个新的分析会话，继续？')) return
                   void startAnalysis()
@@ -362,11 +371,16 @@ export function RecordingAnalysisPage(): React.JSX.Element {
                 只有勾选的请求会进入 AI 摘要和工具步骤；默认选中 XHR / Fetch。
               </div>
             </div>
-            <span className="small muted">
-              {selected.size} / {exchanges?.length ?? 0}
-            </span>
+            <ExchangeSelectionActions
+              exchanges={exchanges ?? []}
+              selectedCount={selected.size}
+              onChange={setSelected}
+            />
           </div>
-          <div className="panel-body">
+          <div className="panel-body stack">
+            {exceedsAnalysisLimit ? (
+              <Notice kind="warn">单次最多分析 {MAX_ANALYSIS_REQUESTS} 个请求，请减少勾选项。</Notice>
+            ) : null}
             {exchanges === null ? (
               <Spinner />
             ) : exchanges.length === 0 ? (
@@ -439,7 +453,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
               <button
                 className="btn btn-primary"
                 type="button"
-                disabled={!configured || starting || selected.size === 0}
+                disabled={!configured || !canAnalyze}
                 onClick={() => void startAnalysis()}
               >
                 {starting ? '分析中…' : '开始 AI 解析'}
@@ -465,7 +479,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
               <button
                 className="btn btn-primary"
                 type="button"
-                disabled={selected.size === 0}
+                disabled={!canAnalyze}
                 onClick={() => void startAnalysis()}
               >
                 重试

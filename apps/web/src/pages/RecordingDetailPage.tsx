@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { apiRequest, formatBytes, formatTime, messageOf, shortPath } from '../api'
+import { ExchangeSelectionActions } from '../components/ExchangeSelectionActions'
 import {
   BackLink,
   Field,
@@ -286,6 +287,14 @@ export function RecordingDetailPage(): React.JSX.Element {
         </div>
       ) : (
         <div className="panel table-wrap">
+          <div className="panel-head">
+            <h2>录制请求</h2>
+            <ExchangeSelectionActions
+              exchanges={exchanges}
+              selectedCount={selected.size}
+              onChange={setSelected}
+            />
+          </div>
           <table className="table">
             <thead>
               <tr>
