@@ -144,6 +144,29 @@ function registerBrowserIpc(): void {
   ipcMain.handle('browser:set-bookmark-sidebar', (_event, open: unknown) => {
     if (typeof open === 'boolean') browserManager.setBookmarkSidebarOpen(open)
   })
+  const invalidExtensionRequest = { ok: false, message: '插件操作参数不合法' }
+  ipcMain.handle('browser:extension-menu', (event, x: unknown, y: unknown) => {
+    if (browserManager.isBrowserChrome(event) && typeof x === 'number' && Number.isSafeInteger(x) &&
+      typeof y === 'number' && Number.isSafeInteger(y)) {
+      browserManager.showExtensionMenu(x, y)
+    }
+  })
+  ipcMain.handle('browser:extension-install', (event) => (
+    browserManager.isBrowserChrome(event) ? browserManager.installExtension() : invalidExtensionRequest
+  ))
+  ipcMain.handle('browser:extension-remove', (event, id: unknown) => (
+    browserManager.isBrowserChrome(event) && typeof id === 'string'
+      ? browserManager.removeExtension(id)
+      : invalidExtensionRequest
+  ))
+  ipcMain.handle('browser:extension-open', (event, id: unknown) => (
+    browserManager.isBrowserChrome(event) && typeof id === 'string'
+      ? browserManager.openExtension(id)
+      : invalidExtensionRequest
+  ))
+  ipcMain.handle('browser:extension-directory', (event) => (
+    browserManager.isBrowserChrome(event) ? browserManager.openExtensionDirectory() : invalidExtensionRequest
+  ))
   ipcMain.handle('browser:start-recording', async () => browserManager.startRecording())
   ipcMain.handle('browser:stop-recording', async () => browserManager.stopRecording())
   ipcMain.handle('browser:discard-recording', async () => browserManager.discardRecording())
@@ -281,6 +304,7 @@ function buildMenu(): void {
     },
     { role: 'editMenu' },
     { role: 'viewMenu' },
+    { label: '插件', submenu: browserManager.extensionMenuItems() },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }

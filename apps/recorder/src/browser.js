@@ -14,6 +14,13 @@ const bookmarkClose = $('bookmark-close')
 const bookmarkCount = $('bookmark-count')
 const bookmarkList = $('bookmark-list')
 const bookmarkEmpty = $('bookmark-empty')
+const plugins = $('plugins')
+const extensionsPage = $('extensions-page')
+const extensionsList = $('extensions-list')
+const extensionsEmpty = $('extensions-empty')
+const extensionsError = $('extensions-error')
+const extensionsInstall = $('extensions-install')
+const extensionsDirectory = $('extensions-directory')
 const navigationError = $('navigation-error')
 const navigationErrorMessage = $('navigation-error-message')
 const navigationErrorUrl = $('navigation-error-url')
@@ -41,10 +48,13 @@ let overlayName = ''
 let lastStatus = 'idle'
 let downloadTimer = null
 let changingBookmark = false
+let changingExtension = false
+let extensionActionError = ''
+let renderedExtensions = ''
 
 function defaultName() {
   const active = state?.tabs.find((tab) => tab.active)
-  if (active !== undefined && active.title !== '' && active.title !== '新标签页') {
+  if (active?.kind === 'page' && active.title !== '' && active.title !== '新标签页') {
     return active.title
   }
   const now = new Date()
@@ -96,6 +106,7 @@ function renderTabs() {
 
 function renderToolbar() {
   const active = state.tabs.find((tab) => tab.active)
+  reload.disabled = active === undefined || active.kind === 'extensions'
   if (active !== undefined) {
     const url = active.navigationError?.url || active.url
     if (document.activeElement !== address) {
@@ -122,6 +133,90 @@ function renderToolbar() {
     status === 'recording' ? '停止录制' : status === 'saving' ? '保存中' : '录制'
   record.disabled = status === 'stopped' || status === 'saving'
   renderRecordMeta()
+}
+
+function extensionButton(label, action) {
+  const button = document.createElement('button')
+  button.className = 'workbench'
+  button.type = 'button'
+  button.textContent = label
+  button.addEventListener('click', () => void runExtensionAction(action))
+  return button
+}
+
+function createExtensionRow(extension) {
+  const row = document.createElement('li')
+  row.className = 'extensions-row'
+  const details = document.createElement('div')
+  details.className = 'extensions-details'
+  const name = document.createElement('h2')
+  name.textContent = extension.name
+  details.append(name)
+  if (extension.version) {
+    const version = document.createElement('p')
+    version.className = 'extensions-version'
+    version.textContent = `版本 ${extension.version}`
+    details.append(version)
+  }
+  if (extension.error) {
+    const error = document.createElement('p')
+    error.className = 'extensions-row-error'
+    error.textContent = `加载失败：${extension.error}`
+    details.append(error)
+  }
+
+  const actions = document.createElement('div')
+  actions.className = 'extensions-actions'
+  if (extension.url !== null) {
+    const open = extensionButton('打开', () => api.openExtension(extension.id))
+    open.setAttribute('aria-label', `打开 ${extension.name}`)
+    actions.append(open)
+  } else if (!extension.error) {
+    const noPage = document.createElement('span')
+    noPage.className = 'extensions-no-page'
+    noPage.textContent = '无独立页面'
+    actions.append(noPage)
+  }
+  const remove = extensionButton('移除…', () => api.removeExtension(extension.id))
+  remove.setAttribute('aria-label', `移除 ${extension.name}`)
+  actions.append(remove)
+  row.append(details, actions)
+  return row
+}
+
+function renderExtensions() {
+  extensionsPage.hidden = !state?.tabs.some((tab) => tab.active && tab.kind === 'extensions')
+  if (extensionsPage.hidden) return
+  const { items, error } = state.extensions
+  const next = JSON.stringify(items)
+  if (next !== renderedExtensions) {
+    extensionsList.replaceChildren(...items.map(createExtensionRow))
+    renderedExtensions = next
+  }
+  extensionsEmpty.hidden = items.length > 0 || Boolean(error)
+  extensionsError.textContent = extensionActionError || error || ''
+  extensionsError.hidden = extensionsError.textContent === ''
+  for (const button of extensionsPage.querySelectorAll('button')) button.disabled = changingExtension
+}
+
+async function runExtensionAction(action) {
+  if (changingExtension) return
+  const focused = document.activeElement
+  changingExtension = true
+  extensionActionError = ''
+  renderExtensions()
+  try {
+    const result = await action()
+    if (!result.ok) extensionActionError = result.message ?? '插件操作失败'
+  } catch (error) {
+    extensionActionError = error instanceof Error ? error.message : '插件操作失败'
+  } finally {
+    changingExtension = false
+    renderExtensions()
+    if (!extensionsPage.hidden && document.activeElement === document.body && focused instanceof HTMLButtonElement) {
+      (focused.isConnected ? focused : extensionsInstall).focus()
+    }
+  }
 }
 
 function renderBookmark() {
@@ -335,6 +430,7 @@ function applyState(next) {
   renderTabs()
   renderToolbar()
   renderBookmarkSidebar(previous)
+  renderExtensions()
   renderNavigationError()
   if (previousStatus === next.recording.status && next.recording.status === 'stopped') {
     renderOverlay()
@@ -372,6 +468,12 @@ bookmarkClose.addEventListener('click', closeBookmarkSidebar)
 bookmarkSidebar.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') closeBookmarkSidebar()
 })
+plugins.addEventListener('click', () => {
+  const rect = plugins.getBoundingClientRect()
+  void api.showExtensionMenu(Math.round(rect.left), Math.round(rect.bottom))
+})
+extensionsInstall.addEventListener('click', () => void runExtensionAction(() => api.installExtension()))
+extensionsDirectory.addEventListener('click', () => void runExtensionAction(() => api.openExtensionDirectory()))
 navigationRetry.addEventListener('click', () => void api.reload())
 workbench.addEventListener('click', () => void api.openWorkbench())
 

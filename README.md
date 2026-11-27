@@ -125,6 +125,10 @@ pnpm dev:recorder
 
 点击地址栏旁的星标可收藏或取消收藏当前网页。点击「收藏夹」可展开右侧栏，在当前标签页打开收藏或从列表移除。收藏保存在本机。
 
+打开录制浏览器的「插件」菜单，选择「管理插件」进入独立标签页，或选择「安装插件…」并选中直接包含 `manifest.json` 的解压扩展目录。录制器会将插件复制到本机应用数据目录的 `extensions` 子目录，并在下次打开浏览器时恢复。可通过「打开插件目录」定位安装副本。插件有弹出页或选项页时，可用「打开」在单独的标签页查看。移除会卸载插件并删除安装副本。
+
+插件使用 Electron 提供的 [Chrome 扩展 API 子集](https://www.electronjs.org/docs/latest/api/extensions)。安装来源为本地解压目录。
+
 ### 打包 Windows x64 免安装版
 
 构建机需要 Python 3.10+、`curl` 和上面列出的 Node.js、pnpm。在项目根目录运行 `pnpm install --frozen-lockfile` 后执行：
@@ -211,6 +215,7 @@ pnpm --filter @webxport/recorder dev    # 构建并启动 Electron
 pnpm typecheck
 pnpm test                               # core 单元/集成测试 + 服务端端到端（含 AI 流水线桩）
 pnpm test:capture                       # Electron 录制器 CDP 捕获冒烟（需要桌面环境）
+pnpm --filter @webxport/recorder test:extensions  # Electron 插件安装、重启和卸载冒烟（需要桌面环境）
 ```
 
 服务端测试会启动真实的本地 HTTP 目标服务；AI 测试使用本地 OpenAI 兼容桩服务，走完「录制 → AI 计划 → 卡片答案 → 自动绑定 → 发布 → MCP 调用」流程。

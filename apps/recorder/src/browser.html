@@ -271,6 +271,102 @@
         min-width: 0;
         overflow: auto;
       }
+      .extensions-page {
+        max-width: 890px;
+        margin: 0 auto;
+        padding: clamp(24px, 5vw, 64px) clamp(16px, 4vw, 40px);
+      }
+      .extensions-header,
+      .extensions-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 20px;
+        flex-wrap: wrap;
+      }
+      .extensions-header {
+        margin-bottom: 24px;
+      }
+      .extensions-header h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        line-height: 1.2;
+      }
+      .extensions-header p,
+      .extensions-empty,
+      .extensions-version,
+      .extensions-no-page {
+        margin: 0;
+        color: #a4afa1;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      .extensions-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .extensions-page button {
+        font-size: 12px;
+        min-height: 32px;
+      }
+      .extensions-page .extensions-install {
+        border-color: #a7b795;
+        background: #cad9b9;
+        color: #172014;
+        font-weight: 600;
+      }
+      .extensions-page .extensions-install:hover:not(:disabled) {
+        background: #deebd1;
+      }
+      .extensions-page button:focus-visible,
+      #plugins:focus-visible {
+        outline: 2px solid #b9d39e;
+        outline-offset: 2px;
+      }
+      .extensions-page button:disabled {
+        opacity: 0.45;
+        cursor: default;
+      }
+      .extensions-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .extensions-row,
+      .extensions-empty {
+        padding: 17px 18px;
+        border: 1px solid #354235;
+        border-radius: 8px;
+        background: #1a201a;
+      }
+      .extensions-row + .extensions-row {
+        margin-top: 8px;
+      }
+      .extensions-details {
+        min-width: 0;
+        flex: 1 1 210px;
+      }
+      .extensions-details h2 {
+        margin: 0;
+        font-size: 15px;
+        overflow-wrap: anywhere;
+      }
+      .extensions-version,
+      .extensions-row-error {
+        margin: 4px 0 0;
+      }
+      .extensions-error,
+      .extensions-row-error {
+        color: #ffad99;
+        font-size: 13px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .extensions-error {
+        margin: 0 0 16px;
+      }
       .bookmark-sidebar {
         display: flex;
         flex: 0 0 min(320px, 50%);
@@ -610,12 +706,28 @@
           aria-controls="bookmark-sidebar" aria-expanded="false">
           <span class="bookmark-icon" aria-hidden="true"></span>收藏夹
         </button>
+        <button class="workbench" id="plugins" type="button" aria-haspopup="menu">插件</button>
         <button class="workbench" id="workbench">工作台</button>
       </div>
     </div>
 
     <div class="browser-content">
       <div class="browser-page">
+        <section class="extensions-page" id="extensions-page" aria-labelledby="extensions-heading" hidden>
+          <header class="extensions-header">
+            <div>
+              <h1 id="extensions-heading">插件</h1>
+              <p>安装包含 manifest.json 的解压 Chrome 扩展。</p>
+            </div>
+            <div class="extensions-actions">
+              <button class="workbench" id="extensions-directory" type="button">打开插件目录</button>
+              <button class="workbench extensions-install" id="extensions-install" type="button">安装插件…</button>
+            </div>
+          </header>
+          <p class="extensions-error" id="extensions-error" role="alert" hidden></p>
+          <ul class="extensions-list" id="extensions-list" aria-label="已安装的插件"></ul>
+          <p class="extensions-empty" id="extensions-empty" hidden>暂无已安装的插件。</p>
+        </section>
         <section class="navigation-error" id="navigation-error" role="alert" hidden>
           <h1>无法打开网页</h1>
           <p id="navigation-error-message"></p>
