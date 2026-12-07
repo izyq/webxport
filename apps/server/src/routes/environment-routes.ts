@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
-import { badRequest, notFound } from '../api-errors.js'
+import { badRequest, conflict, notFound } from '../api-errors.js'
+import { createEnvironmentSegment } from '../api-path.js'
 import { requireScope, requireSession } from '../auth.js'
 import { decryptString } from '../crypto.js'
 import { upsertEnvVars } from '../env-vars.js'
 import {
+  isUniqueConstraintError,
   many,
   one,
   run,
@@ -74,19 +76,27 @@ export function createEnvironmentRow(
   normalizeOrigin(input.startUrl)
   const now = Date.now()
   const id = randomUUID()
-  run(
-    db,
-    `INSERT INTO environments (id, user_id, name, start_url, created_at, updated_at)
-     VALUES (@id, @userId, @name, @startUrl, @createdAt, @updatedAt)`,
-    {
-      id,
-      userId,
-      name: input.name,
-      startUrl: input.startUrl,
-      createdAt: now,
-      updatedAt: now,
-    },
-  )
+  try {
+    run(
+      db,
+      `INSERT INTO environments (id, user_id, name, start_url, api_segment, created_at, updated_at)
+       VALUES (@id, @userId, @name, @startUrl, @apiSegment, @createdAt, @updatedAt)`,
+      {
+        id,
+        userId,
+        name: input.name,
+        startUrl: input.startUrl,
+        apiSegment: createEnvironmentSegment(db, userId, input.name),
+        createdAt: now,
+        updatedAt: now,
+      },
+    )
+  } catch (error) {
+    if (isUniqueConstraintError(error, 'environments', ['user_id', 'api_segment'])) {
+      throw conflict('环境正式 API 路径段生成冲突，请重试')
+    }
+    throw error
+  }
   return getEnvironment(db, id, userId)
 }
 
@@ -108,6 +118,7 @@ function publicEnvironment(
   id: string
   name: string
   startUrl: string
+  apiSegment: string
   varCount: number
   toolCount: number
   createdAt: number
@@ -117,6 +128,7 @@ function publicEnvironment(
     id: row.id,
     name: row.name,
     startUrl: row.start_url,
+    apiSegment: row.api_segment ?? '',
     varCount,
     toolCount,
     createdAt: row.created_at,

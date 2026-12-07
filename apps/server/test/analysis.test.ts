@@ -265,6 +265,9 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     })
     const environmentId = (envResponse.response.body as { environment: { id: string } })
       .environment.id
+    const environmentSegment = (
+      envResponse.response.body as { environment: { apiSegment: string } }
+    ).environment.apiSegment
 
     const settings = await jsonCall(base, cookie, '/api/settings/ai', 'PUT', {
       provider: 'local',
@@ -391,6 +394,7 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
             default?: unknown
           }[]
           warnings: string[]
+          api: { environmentSegment: string; toolSegment: string; path: string; locked: boolean }
           spec: {
             steps: {
               request: { url: unknown; headers: [string, string][] }
@@ -402,6 +406,10 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     ).session
     assert.equal(session.status, 'ready')
     assert.equal(session.plan?.tool.slug, PLAN.tool.slug)
+    assert.equal(session.api.environmentSegment, environmentSegment)
+    assert.equal(session.api.toolSegment, PLAN.tool.slug)
+    assert.equal(session.api.path, `/api/${environmentSegment}/${PLAN.tool.slug}`)
+    assert.equal(session.api.locked, false)
     assert.deepEqual(formDigest?.value, { dataWrap: FORM_PAYLOAD, mode: 'list', tag: ['x', 'y'] })
     assert.deepEqual(
       session.questions.map((question) => question.id),
@@ -440,12 +448,15 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
       'GET',
       undefined,
     )
+    const answerVars = (
+      varsAfterAnswers.response.body as { vars: { name: string; value: string }[] }
+    ).vars
     assert.ok(
-      (varsAfterAnswers.response.body as { vars: { name: string }[] }).vars.some(
-        (item) => item.name === 'ERP_TOKEN',
-      ),
+      answerVars.some((item) => item.name === 'ERP_TOKEN'),
       '应用答案时应根据录制自动创建环境变量',
     )
+    const erpToken = answerVars.find((item) => item.name === 'ERP_TOKEN')?.value
+    assert.notEqual(erpToken, undefined)
     const updated = (
       answered.response.body as {
         session: {
@@ -499,17 +510,97 @@ test('AI 分析 → 卡片答案 → 自动绑定 → 发布 → MCP 调用', { 
     assert.equal(reselected.response.status, 200, JSON.stringify(reselected.response.body))
     assert.deepEqual((reselected.response.body as { session: typeof updated }).session.spec, updated.spec)
 
+    const deleteToken = await jsonCall(
+      base,
+      cookie,
+      `/api/environments/${environmentId}/vars/ERP_TOKEN`,
+      'DELETE',
+      {},
+    )
+    assert.equal(deleteToken.response.status, 200, JSON.stringify(deleteToken.response.body))
+    const failedApply = await jsonCall(
+      base,
+      cookie,
+      `/api/analysis/${session.id}/apply`,
+      'POST',
+      { publish: true, toolSegment: 'failed_ai_api' },
+    )
+    assert.equal(failedApply.response.status, 400, JSON.stringify(failedApply.response.body))
+    assert.match(JSON.stringify(failedApply.response.body), /ERP_TOKEN/)
+    const sessionAfterFailedApply = await jsonCall(
+      base,
+      cookie,
+      `/api/analysis/${session.id}`,
+      'GET',
+      undefined,
+    )
+    assert.equal(
+      (sessionAfterFailedApply.response.body as { session: { toolId: string | null } }).session
+        .toolId,
+      null,
+    )
+    const toolsAfterFailedApply = await jsonCall(base, cookie, '/api/tools', 'GET', undefined)
+    assert.equal(
+      (toolsAfterFailedApply.response.body as { tools: { apiSegment: string }[] }).tools.some(
+        (item) => item.apiSegment === 'failed_ai_api',
+      ),
+      false,
+    )
+    const freeSegment = await jsonCall(base, cookie, '/api/tools', 'POST', {
+      environmentId,
+      name: '地址释放检查',
+      slug: 'failed_segment_check',
+      apiSegment: 'failed_ai_api',
+    })
+    assert.equal(freeSegment.response.status, 200, JSON.stringify(freeSegment.response.body))
+    const freeSegmentId = (
+      freeSegment.response.body as { tool: { tool: { id: string } } }
+    ).tool.tool.id
+    const deleteFreeSegment = await jsonCall(
+      base,
+      cookie,
+      `/api/tools/${freeSegmentId}`,
+      'DELETE',
+      {},
+    )
+    assert.equal(deleteFreeSegment.response.status, 200)
+    const restoreToken = await jsonCall(
+      base,
+      cookie,
+      `/api/environments/${environmentId}/vars`,
+      'PUT',
+      { vars: [{ name: 'ERP_TOKEN', value: erpToken }] },
+    )
+    assert.equal(restoreToken.response.status, 200)
+
     const applied = await jsonCall(
       base,
       cookie,
       `/api/analysis/${session.id}/apply`,
       'POST',
-      { publish: true },
+      { publish: true, toolSegment: 'ai_orders_api' },
     )
     assert.equal(applied.response.status, 200, JSON.stringify(applied.response.body))
-    const tool = applied.response.body as { toolId: string; slug: string; published: boolean }
+    const tool = applied.response.body as {
+      toolId: string
+      slug: string
+      apiPath: string
+      published: boolean
+    }
     assert.equal(tool.published, true)
     assert.equal(tool.slug, PLAN.tool.slug)
+    assert.equal(tool.apiPath, `/api/${environmentSegment}/ai_orders_api`)
+
+    const appliedSession = await jsonCall(base, cookie, `/api/analysis/${session.id}`, 'GET', undefined)
+    assert.deepEqual(
+      (appliedSession.response.body as { session: { api: unknown } }).session.api,
+      {
+        environmentSegment,
+        toolSegment: 'ai_orders_api',
+        path: `/api/${environmentSegment}/ai_orders_api`,
+        locked: true,
+      },
+    )
 
     const recordedDefaults = await jsonCall(base, cookie, `/api/tools/${tool.toolId}/test/defaults`, 'POST', {
       spec: updated.spec,

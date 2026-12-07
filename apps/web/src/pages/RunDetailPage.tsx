@@ -42,7 +42,11 @@ export function RunDetailPage(): React.JSX.Element {
           <h1>{run.toolName}</h1>
           <div className="page-sub">
             <span className="mono">{run.toolSlug}</span> · {formatTime(run.startedAt)} ·{' '}
-            {run.trigger === 'mcp' ? 'MCP 调用' : '编辑器试运行'}
+            {run.trigger === 'mcp'
+              ? 'MCP 调用'
+              : run.trigger === 'api'
+                ? 'HTTP API 调用'
+                : '编辑器试运行'}
           </div>
         </div>
         <div className="page-actions">

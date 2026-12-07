@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { notFound } from '../api-errors.js'
+import { apiSegmentSchema } from '../api-path.js'
 import { requireSession } from '../auth.js'
 import type { JsonValue } from '@webxport/core'
 import type { RouteDeps } from '../route-deps.js'
@@ -29,6 +30,7 @@ const analyzeSchema = z
 const applySchema = z
   .object({
     publish: z.boolean().optional(),
+    toolSegment: apiSegmentSchema.optional(),
   })
   .strict()
 
@@ -57,7 +59,7 @@ export function registerAnalysisRoutes(app: FastifyInstance, deps: RouteDeps): v
     const { user } = requireSession(request.auth)
     const params = request.params as { id: string }
     const session = getSession(deps.db, params.id, user.id)
-    return { session: publicSession(session) }
+    return { session: publicSession(deps.db, session) }
   })
 
   app.post('/api/analysis/:id/answers', async (request) => {
@@ -81,7 +83,12 @@ export function registerAnalysisRoutes(app: FastifyInstance, deps: RouteDeps): v
     if (session.status === 'analyzing') {
       throw notFound('分析还没有完成')
     }
-    const result = createToolFromSession(deps, session, body.publish === true)
+    const result = createToolFromSession(
+      deps,
+      session,
+      body.publish === true,
+      body.toolSegment ?? null,
+    )
     return result
   })
 }

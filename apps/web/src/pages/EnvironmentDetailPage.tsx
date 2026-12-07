@@ -189,6 +189,11 @@ export function EnvironmentDetailPage(): React.JSX.Element {
                 />
               </Field>
             </div>
+            <div className="row" style={{ flexWrap: 'wrap' }}>
+              <span className="field-label nowrap">正式 API 前缀</span>
+              <span className="mono">/api/{environment.apiSegment}/</span>
+              <span className="small muted">由环境名生成，改名后保持不变。</span>
+            </div>
           </div>
         </section>
 

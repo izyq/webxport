@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { JsonValue } from '@webxport/core/browser'
 import { apiRequest, messageOf, shortPath } from '../api'
+import { isValidToolSegment } from '../api-segment'
 import { ExchangeSelectionActions } from '../components/ExchangeSelectionActions'
 import {
   BackLink,
@@ -167,6 +168,8 @@ export function RecordingAnalysisPage(): React.JSX.Element {
   const [settings, setSettings] = useState<AiSettings | null>(null)
   const [session, setSession] = useState<AnalysisSession | null | undefined>(undefined)
   const [answers, setAnswers] = useState<Record<string, JsonValue>>({})
+  const [toolSegment, setToolSegment] = useState('')
+  const toolSegmentTouched = useRef(false)
   const [starting, setStarting] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -177,6 +180,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
   const applySession = (next: AnalysisSession): void => {
     setSession(next)
     setAnswers(initialAnswers(next.questions, next.answers))
+    if (!toolSegmentTouched.current) setToolSegment(next.api.toolSegment)
   }
 
   const toggle = (exchangeId: string): void => {
@@ -213,6 +217,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
         setSession(sessionResponse.session)
         if (sessionResponse.session !== null) {
           setAnswers(initialAnswers(sessionResponse.session.questions, sessionResponse.session.answers))
+          setToolSegment(sessionResponse.session.api.toolSegment)
         }
         if (!selectionInitialized.current) {
           selectionInitialized.current = true
@@ -254,6 +259,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
     setStarting(true)
     setError(null)
     setNotice(null)
+    toolSegmentTouched.current = false
     try {
       const response = await apiRequest<{ session: AnalysisSession }>(
         `/api/recordings/${id}/analyze`,
@@ -293,15 +299,20 @@ export function RecordingAnalysisPage(): React.JSX.Element {
 
   const apply = async (publish: boolean): Promise<void> => {
     if (session === null || session === undefined) return
+    if (!isValidToolSegment(toolSegment)) {
+      setError('工具段只能包含英文字母、数字、下划线（_）、连字符（-）和点号（.），且必须以字母或数字开头')
+      return
+    }
     setApplying(true)
     setError(null)
     setNotice(null)
     try {
-      const response = await apiRequest<{ toolId: string; slug: string; published: boolean }>(
-        `/api/analysis/${session.id}/apply`,
-        'POST',
-        { publish },
-      )
+      const response = await apiRequest<{
+        toolId: string
+        slug: string
+        apiPath: string
+        published: boolean
+      }>(`/api/analysis/${session.id}/apply`, 'POST', { publish, toolSegment })
       setConfirmPublish(false)
       navigate(`/tools/${response.toolId}`)
     } catch (applyError) {
@@ -588,6 +599,28 @@ export function RecordingAnalysisPage(): React.JSX.Element {
                 </span>
               </div>
               <div className="panel-body stack">
+                <div className="row" style={{ flexWrap: 'wrap' }}>
+                  <span className="field-label nowrap">正式 API</span>
+                  <span className="mono small muted">
+                    POST /api/{session.api.environmentSegment}/
+                  </span>
+                  <input
+                    className="input input-mono"
+                    style={{ width: 200, height: 28 }}
+                    value={toolSegment}
+                    disabled={session.api.locked}
+                    onChange={(event) => {
+                      toolSegmentTouched.current = true
+                      setToolSegment(event.target.value)
+                    }}
+                    aria-label="正式 API 工具段"
+                  />
+                  {session.api.locked ? (
+                    <span className="chip muted">端点已固定</span>
+                  ) : (
+                    <span className="small muted">首次发布前可修改工具段</span>
+                  )}
+                </div>
                 <div className="two-col">
                   <div>
                     <div className="subhead">
@@ -688,7 +721,11 @@ export function RecordingAnalysisPage(): React.JSX.Element {
           }
         >
           <Notice kind="info">
-            发布后，MCP 客户端会立即看到工具「{plan?.tool.name ?? 'AI 工具'}」。
+            发布后，MCP 客户端会立即看到工具「{plan?.tool.name ?? 'AI 工具'}」，正式 API 端点{' '}
+            <span className="mono">
+              POST /api/{session?.api.environmentSegment ?? ''}/{toolSegment}
+            </span>{' '}
+            同时固定。
           </Notice>
           <div className="small muted">
             如果引用的环境变量还没创建，发布会被拒绝；可以先去环境页添加。

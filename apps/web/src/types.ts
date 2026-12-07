@@ -10,6 +10,7 @@ export interface Environment {
   id: string
   name: string
   startUrl: string
+  apiSegment: string
   varCount: number
   toolCount: number
   createdAt: number
@@ -81,6 +82,8 @@ export interface ToolSummary {
   id: string
   name: string
   slug: string
+  apiSegment: string
+  apiPath: string
   description: string
   status: 'draft' | 'enabled' | 'disabled'
   environmentId: string
@@ -98,6 +101,7 @@ export interface ToolEditorData {
     id: string
     name: string
     startUrl: string
+    apiSegment: string
   }
   currentVersion: { id: string; version: number; createdAt: number } | null
 }
@@ -140,7 +144,7 @@ export interface RunSummary {
   toolId: string
   toolName: string
   toolSlug: string
-  trigger: 'mcp' | 'test'
+  trigger: 'mcp' | 'api' | 'test'
   status: 'running' | 'succeeded' | 'failed'
   outputKind: string | null
   errorCode: string | null
@@ -287,6 +291,12 @@ export interface AnalysisSession {
   spec: ToolSpec | null
   warnings: string[]
   toolId: string | null
+  api: {
+    environmentSegment: string
+    toolSegment: string
+    path: string
+    locked: boolean
+  }
   error: string | null
   createdAt: number
   updatedAt: number

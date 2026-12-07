@@ -3,10 +3,18 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { parseToolSpec, type JsonValue, type ToolSpec } from '@webxport/core'
 import { badRequest, conflict, notFound } from '../api-errors.js'
+import {
+  apiSegmentSchema,
+  assertToolSegmentAvailable,
+  deriveToolSegment,
+  toolApiPath,
+  uniqueToolSegment,
+} from '../api-path.js'
 import { generateHttpScript } from '../ai/script-generation.js'
 import { requireAiCredentials } from '../ai/settings.js'
 import { requireSession } from '../auth.js'
 import {
+  isUniqueConstraintError,
   many,
   one,
   run,
@@ -35,6 +43,7 @@ const createToolSchema = z
     name: z.string().min(1).max(100),
     description: z.string().max(2000).optional(),
     slug: toolSlugSchema.optional(),
+    apiSegment: apiSegmentSchema.optional(),
   })
   .strict()
 
@@ -44,6 +53,7 @@ const fromRecordingSchema = z
     name: z.string().min(1).max(100),
     description: z.string().max(2000).optional(),
     slug: toolSlugSchema.optional(),
+    apiSegment: apiSegmentSchema.optional(),
     exchangeIds: z.array(z.string().min(1)).min(1).max(50),
   })
   .strict()
@@ -53,6 +63,7 @@ const updateToolSchema = z
     name: z.string().min(1).max(100).optional(),
     description: z.string().max(2000).optional(),
     slug: toolSlugSchema.optional(),
+    apiSegment: apiSegmentSchema.optional(),
     draftSpec: z.unknown().optional(),
   })
   .strict()
@@ -73,6 +84,22 @@ const generateScriptSchema = z.object({
 
 interface ToolListRow extends ToolRow {
   environment_name: string
+  environment_api_segment: string | null
+}
+
+/** 用户显式指定工具段时校验同环境冲突，自动生成时则追加后缀去重。 */
+function resolveToolSegment(
+  deps: RouteDeps,
+  environment: EnvironmentRow,
+  requested: string | undefined,
+  desired: string,
+  excludeToolId: string | null,
+): string {
+  if (requested === undefined) {
+    return uniqueToolSegment(deps.db, environment.id, desired, excludeToolId)
+  }
+  assertToolSegmentAvailable(deps.db, environment, requested, excludeToolId)
+  return requested
 }
 
 function getTool(db: RouteDeps['db'], id: string, userId: string): ToolRow {
@@ -109,6 +136,8 @@ function publicTool(row: ToolListRow): {
   id: string
   name: string
   slug: string
+  apiSegment: string
+  apiPath: string
   description: string
   status: string
   environmentId: string
@@ -117,10 +146,13 @@ function publicTool(row: ToolListRow): {
   createdAt: number
   updatedAt: number
 } {
+  const apiSegment = row.api_segment ?? ''
   return {
     id: row.id,
     name: row.name,
     slug: row.slug,
+    apiSegment,
+    apiPath: toolApiPath(row.environment_api_segment ?? '', apiSegment),
     description: row.description,
     status: row.status,
     environmentId: row.environment_id,
@@ -209,27 +241,39 @@ function insertTool(
     name: string
     description: string
     slug: string
+    apiSegment: string
     draftSpec: ToolSpec | null
   },
 ): ToolRow {
   const now = Date.now()
   const id = randomUUID()
-  run(
-    deps.db,
-    `INSERT INTO tools (id, user_id, environment_id, slug, name, description, status, draft_spec, current_version_id, created_at, updated_at)
-     VALUES (@id, @userId, @environmentId, @slug, @name, @description, 'draft', @draftSpec, NULL, @createdAt, @updatedAt)`,
-    {
-      id,
-      userId: input.userId,
-      environmentId: input.environmentId,
-      slug: input.slug,
-      name: input.name,
-      description: input.description,
-      draftSpec: input.draftSpec === null ? null : JSON.stringify(input.draftSpec),
-      createdAt: now,
-      updatedAt: now,
-    },
-  )
+  try {
+    run(
+      deps.db,
+      `INSERT INTO tools (id, user_id, environment_id, slug, api_segment, name, description, status, draft_spec, current_version_id, created_at, updated_at)
+       VALUES (@id, @userId, @environmentId, @slug, @apiSegment, @name, @description, 'draft', @draftSpec, NULL, @createdAt, @updatedAt)`,
+      {
+        id,
+        userId: input.userId,
+        environmentId: input.environmentId,
+        slug: input.slug,
+        apiSegment: input.apiSegment,
+        name: input.name,
+        description: input.description,
+        draftSpec: input.draftSpec === null ? null : JSON.stringify(input.draftSpec),
+        createdAt: now,
+        updatedAt: now,
+      },
+    )
+  } catch (error) {
+    if (isUniqueConstraintError(error, 'tools', ['environment_id', 'api_segment'])) {
+      throw conflict(`工具段「${input.apiSegment}」已被其他请求占用，请重试`)
+    }
+    if (isUniqueConstraintError(error, 'tools', ['slug'])) {
+      throw conflict('工具标识已被占用，请重试')
+    }
+    throw error
+  }
   return getTool(deps.db, id, input.userId)
 }
 
@@ -237,7 +281,7 @@ function toolDetail(deps: RouteDeps, tool: ToolRow): {
   tool: ReturnType<typeof publicTool>
   draftSpec: ToolSpec | null
   envVarNames: string[]
-  environment: { id: string; name: string; startUrl: string }
+  environment: { id: string; name: string; startUrl: string; apiSegment: string }
 } {
   const environment = getEnvironment(deps.db, tool.environment_id, tool.user_id)
   const envVars = many<EnvVarRow>(
@@ -246,13 +290,18 @@ function toolDetail(deps: RouteDeps, tool: ToolRow): {
     { id: environment.id },
   )
   return {
-    tool: publicTool({ ...tool, environment_name: environment.name }),
+    tool: publicTool({
+      ...tool,
+      environment_name: environment.name,
+      environment_api_segment: environment.api_segment,
+    }),
     draftSpec: parseDraft(tool),
     envVarNames: envVars.map((row) => row.name),
     environment: {
       id: environment.id,
       name: environment.name,
       startUrl: environment.start_url,
+      apiSegment: environment.api_segment ?? '',
     },
   }
 }
@@ -262,7 +311,8 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
     const { user } = requireSession(request.auth)
     const rows = many<ToolListRow>(
       deps.db,
-      `SELECT t.*, e.name AS environment_name FROM tools t
+      `SELECT t.*, e.name AS environment_name, e.api_segment AS environment_api_segment
+       FROM tools t
        JOIN environments e ON e.id = t.environment_id
        WHERE t.user_id = @userId ORDER BY t.updated_at DESC`,
       { userId: user.id },
@@ -275,12 +325,20 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
     const body = parseBody(createToolSchema, request.body)
     const environment = getEnvironment(deps.db, body.environmentId, user.id)
     const slug = uniqueSlug(deps.db, body.slug ?? deriveSlug(body.name))
+    const apiSegment = resolveToolSegment(
+      deps,
+      environment,
+      body.apiSegment,
+      deriveToolSegment(slug, body.name),
+      null,
+    )
     const tool = insertTool(deps, {
       userId: user.id,
       environmentId: environment.id,
       name: body.name,
       description: body.description ?? '',
       slug,
+      apiSegment,
       draftSpec: null,
     })
     return { tool: toolDetail(deps, tool) }
@@ -292,29 +350,41 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
     const environment = getEnvironment(deps.db, body.environmentId, user.id)
     const exchanges = loadExchangeInputs(deps, user.id, environment.id, body.exchangeIds)
     const built = buildToolSpec(environment.id, exchanges)
-    const envVars = upsertEnvVars(
-      deps.db,
-      deps.config.masterKey,
-      environment.id,
-      built.envVars,
-    )
-    const warnings = [...built.warnings]
-    if (envVars.length > 0) {
-      warnings.push(`已根据录制自动创建/更新环境变量：${envVars.join('、')}`)
-    }
     const slug = uniqueSlug(deps.db, body.slug ?? deriveSlug(body.name))
-    const tool = insertTool(deps, {
-      userId: user.id,
-      environmentId: environment.id,
-      name: body.name,
-      description: body.description ?? '',
-      slug,
-      draftSpec: built.spec,
-    })
+    const apiSegment = resolveToolSegment(
+      deps,
+      environment,
+      body.apiSegment,
+      deriveToolSegment(slug, body.name),
+      null,
+    )
+    // 工具段冲突必须先于环境变量写入暴露；事务保证后续插入失败时变量一起回滚。
+    const created = deps.db.transaction(() => {
+      const envVars = upsertEnvVars(
+        deps.db,
+        deps.config.masterKey,
+        environment.id,
+        built.envVars,
+      )
+      const tool = insertTool(deps, {
+        userId: user.id,
+        environmentId: environment.id,
+        name: body.name,
+        description: body.description ?? '',
+        slug,
+        apiSegment,
+        draftSpec: built.spec,
+      })
+      return { envVars, tool }
+    })()
+    const warnings = [...built.warnings]
+    if (created.envVars.length > 0) {
+      warnings.push(`已根据录制自动创建/更新环境变量：${created.envVars.join('、')}`)
+    }
     return {
-      tool: toolDetail(deps, tool),
+      tool: toolDetail(deps, created.tool),
       warnings,
-      envVars,
+      envVars: created.envVars,
       suggestions: built.suggestions satisfies readonly BindingSuggestion[],
     }
   })
@@ -365,20 +435,61 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
       slug = body.slug
     }
 
-    run(
-      deps.db,
-      `UPDATE tools SET name = @name, description = @description, slug = @slug,
-       draft_spec = @draftSpec, updated_at = @updatedAt WHERE id = @id AND user_id = @userId`,
-      {
-        id: tool.id,
-        userId: user.id,
-        name: body.name ?? tool.name,
-        description: body.description ?? tool.description,
-        slug,
-        draftSpec,
-        updatedAt: Date.now(),
-      },
-    )
+    const environment = getEnvironment(deps.db, tool.environment_id, user.id)
+    const published = tool.current_version_id !== null
+    const name = body.name ?? tool.name
+    let apiSegment = tool.api_segment ?? ''
+    if (body.apiSegment !== undefined) {
+      if (body.apiSegment !== apiSegment) {
+        if (published) {
+          throw conflict('正式 API 端点已在首次发布时固定，不能再修改工具段')
+        }
+        assertToolSegmentAvailable(deps.db, environment, body.apiSegment, tool.id)
+        apiSegment = body.apiSegment
+      }
+    } else if (apiSegment === '') {
+      apiSegment = uniqueToolSegment(
+        deps.db,
+        environment.id,
+        deriveToolSegment(slug, name),
+        tool.id,
+      )
+    } else if (!published && slug !== tool.slug && apiSegment === tool.slug) {
+      // 工具段还没被手动改过时，跟随工具标识变化。
+      apiSegment = uniqueToolSegment(
+        deps.db,
+        environment.id,
+        deriveToolSegment(slug, name),
+        tool.id,
+      )
+    }
+
+    try {
+      run(
+        deps.db,
+        `UPDATE tools SET name = @name, description = @description, slug = @slug,
+         api_segment = @apiSegment, draft_spec = @draftSpec, updated_at = @updatedAt
+         WHERE id = @id AND user_id = @userId`,
+        {
+          id: tool.id,
+          userId: user.id,
+          name,
+          description: body.description ?? tool.description,
+          slug,
+          apiSegment,
+          draftSpec,
+          updatedAt: Date.now(),
+        },
+      )
+    } catch (error) {
+      if (isUniqueConstraintError(error, 'tools', ['environment_id', 'api_segment'])) {
+        throw conflict(`工具段「${apiSegment}」已被其他请求占用，请重试`)
+      }
+      if (isUniqueConstraintError(error, 'tools', ['slug'])) {
+        throw conflict('工具标识已被占用，请重试')
+      }
+      throw error
+    }
     return toolDetail(deps, getTool(deps.db, tool.id, user.id))
   })
 
@@ -450,32 +561,65 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
     }
     ensureEnvVarsExist(deps, tool.environment_id, spec)
 
-    const latest =
-      one<{ version: number }>(
-        deps.db,
-        'SELECT MAX(version) AS version FROM tool_versions WHERE tool_id = @toolId',
-        { toolId: tool.id },
-      )?.version ?? 0
-    const version = latest + 1
-    const versionId = randomUUID()
-    run(
-      deps.db,
-      `INSERT INTO tool_versions (id, tool_id, version, spec, created_at)
-       VALUES (@id, @toolId, @version, @spec, @createdAt)`,
-      {
-        id: versionId,
-        toolId: tool.id,
-        version,
-        spec: JSON.stringify(spec),
-        createdAt: Date.now(),
-      },
-    )
-    run(
-      deps.db,
-      "UPDATE tools SET status = 'enabled', current_version_id = @versionId, updated_at = @updatedAt WHERE id = @id",
-      { versionId, updatedAt: Date.now(), id: tool.id },
-    )
-    return { versionId, version }
+    const environment = getEnvironment(deps.db, tool.environment_id, user.id)
+    let published: { versionId: string; version: number; apiSegment: string }
+    try {
+      published = deps.db.transaction(() => {
+        let apiSegment = tool.api_segment ?? ''
+        if (apiSegment === '') {
+          apiSegment = uniqueToolSegment(
+            deps.db,
+            environment.id,
+            deriveToolSegment(tool.slug, tool.name),
+            tool.id,
+          )
+          run(deps.db, 'UPDATE tools SET api_segment = @apiSegment WHERE id = @id', {
+            id: tool.id,
+            apiSegment,
+          })
+        }
+
+        const latest =
+          one<{ version: number }>(
+            deps.db,
+            'SELECT MAX(version) AS version FROM tool_versions WHERE tool_id = @toolId',
+            { toolId: tool.id },
+          )?.version ?? 0
+        const version = latest + 1
+        const versionId = randomUUID()
+        run(
+          deps.db,
+          `INSERT INTO tool_versions (id, tool_id, version, spec, created_at)
+           VALUES (@id, @toolId, @version, @spec, @createdAt)`,
+          {
+            id: versionId,
+            toolId: tool.id,
+            version,
+            spec: JSON.stringify(spec),
+            createdAt: Date.now(),
+          },
+        )
+        run(
+          deps.db,
+          "UPDATE tools SET status = 'enabled', current_version_id = @versionId, updated_at = @updatedAt WHERE id = @id",
+          { versionId, updatedAt: Date.now(), id: tool.id },
+        )
+        return { versionId, version, apiSegment }
+      })()
+    } catch (error) {
+      if (isUniqueConstraintError(error, 'tools', ['environment_id', 'api_segment'])) {
+        throw conflict('工具段生成冲突，请重试发布')
+      }
+      if (isUniqueConstraintError(error, 'tool_versions', ['tool_id', 'version'])) {
+        throw conflict('工具版本生成冲突，请重试发布')
+      }
+      throw error
+    }
+    return {
+      versionId: published.versionId,
+      version: published.version,
+      apiPath: toolApiPath(environment.api_segment ?? '', published.apiSegment),
+    }
   })
 
   app.post('/api/tools/:id/disable', async (request) => {

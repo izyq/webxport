@@ -32,7 +32,7 @@ export function RunsPage(): React.JSX.Element {
     <div className="page">
       <PageHeader
         title="运行记录"
-        subtitle="每次 MCP 调用和编辑器试运行都会留下逐步轨迹，便于排查目标系统或参数问题。"
+        subtitle="每次 MCP 调用、HTTP API 调用和编辑器试运行都会留下逐步轨迹，便于排查目标系统或参数问题。"
         actions={
           toolId === null ? undefined : (
             <Link className="btn" to="/runs">
@@ -81,7 +81,9 @@ export function RunsPage(): React.JSX.Element {
                       </span>
                     </td>
                     <td>
-                      <span className="chip muted">{run.trigger === 'mcp' ? 'MCP' : '试运行'}</span>
+                      <span className="chip muted">
+                        {run.trigger === 'mcp' ? 'MCP' : run.trigger === 'api' ? 'HTTP API' : '试运行'}
+                      </span>
                     </td>
                     <td>
                       <StatusChip status={run.status} />

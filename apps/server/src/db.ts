@@ -55,6 +55,7 @@ export interface EnvironmentRow {
   user_id: string
   name: string
   start_url: string
+  api_segment: string | null
   created_at: number
   updated_at: number
 }
@@ -106,6 +107,7 @@ export interface ToolRow {
   user_id: string
   environment_id: string
   slug: string
+  api_segment: string | null
   name: string
   description: string
   status: string
@@ -245,6 +247,7 @@ CREATE TABLE IF NOT EXISTS environments (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT NOT NULL,
   start_url TEXT NOT NULL,
+  api_segment TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -298,6 +301,7 @@ CREATE TABLE IF NOT EXISTS tools (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   environment_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
   slug TEXT NOT NULL UNIQUE,
+  api_segment TEXT,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'draft',
@@ -401,8 +405,116 @@ CREATE INDEX IF NOT EXISTS idx_run_steps_run ON run_steps(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_analysis_recording ON analysis_sessions(recording_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_analysis_user ON analysis_sessions(user_id, created_at);
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 `
+
+/** 判断 SQLite 唯一约束错误是否命中指定字段，用于把并发冲突转成可读的 409。 */
+export function isUniqueConstraintError(
+  error: unknown,
+  table: string,
+  columns: readonly string[],
+): boolean {
+  if (!(error instanceof Error)) return false
+  const fields = columns.map((column) => `${table}.${column}`).join(', ')
+  return error.message.includes(`UNIQUE constraint failed: ${fields}`)
+}
+
+/** 迁移旧数据时修复重复路径段，保证可以建立唯一索引；每组保留最早的记录。 */
+function repairDuplicateApiSegments(db: Db): void {
+  const environmentDuplicates = db
+    .prepare(
+      `SELECT user_id, api_segment FROM environments
+       WHERE api_segment IS NOT NULL AND api_segment != ''
+       GROUP BY user_id, api_segment HAVING COUNT(*) > 1`,
+    )
+    .all() as { user_id: string; api_segment: string }[]
+  for (const duplicate of environmentDuplicates) {
+    const rows = db
+      .prepare(
+        `SELECT id FROM environments
+         WHERE user_id = @userId AND api_segment = @segment
+         ORDER BY created_at, id`,
+      )
+      .all({ userId: duplicate.user_id, segment: duplicate.api_segment }) as { id: string }[]
+    for (const row of rows.slice(1)) {
+      let index = 2
+      let candidate = ''
+      while (candidate === '') {
+        const suffix = String(index)
+        const next = `${duplicate.api_segment.slice(0, 48 - suffix.length)}${suffix}`
+        const taken = db
+          .prepare(
+            'SELECT id FROM environments WHERE user_id = @userId AND api_segment = @segment',
+          )
+          .get({ userId: duplicate.user_id, segment: next })
+        if (taken === undefined) candidate = next
+        else index += 1
+      }
+      db.prepare('UPDATE environments SET api_segment = @segment WHERE id = @id').run({
+        id: row.id,
+        segment: candidate,
+      })
+    }
+  }
+
+  const toolDuplicates = db
+    .prepare(
+      `SELECT environment_id, api_segment FROM tools
+       WHERE api_segment IS NOT NULL AND api_segment != ''
+       GROUP BY environment_id, api_segment HAVING COUNT(*) > 1`,
+    )
+    .all() as { environment_id: string; api_segment: string }[]
+  for (const duplicate of toolDuplicates) {
+    const rows = db
+      .prepare(
+        `SELECT id FROM tools
+         WHERE environment_id = @environmentId AND api_segment = @segment
+         ORDER BY created_at, id`,
+      )
+      .all({
+        environmentId: duplicate.environment_id,
+        segment: duplicate.api_segment,
+      }) as { id: string }[]
+    for (const row of rows.slice(1)) {
+      let index = 2
+      let candidate = ''
+      while (candidate === '') {
+        const suffix = `_${index}`
+        const next = `${duplicate.api_segment.slice(0, 128 - suffix.length)}${suffix}`
+        const taken = db
+          .prepare(
+            'SELECT id FROM tools WHERE environment_id = @environmentId AND api_segment = @segment',
+          )
+          .get({ environmentId: duplicate.environment_id, segment: next })
+        if (taken === undefined) candidate = next
+        else index += 1
+      }
+      db.prepare('UPDATE tools SET api_segment = @segment WHERE id = @id').run({
+        id: row.id,
+        segment: candidate,
+      })
+    }
+  }
+}
+
+/** 旧库补列并建立唯一索引：正式 API 路径段不能重复映射到多个环境或工具。 */
+function ensureApiSegmentColumns(db: Db): void {
+  const environments = db.prepare('PRAGMA table_info(environments)').all() as { name: string }[]
+  if (!environments.some((column) => column.name === 'api_segment')) {
+    db.exec('ALTER TABLE environments ADD COLUMN api_segment TEXT')
+  }
+  const tools = db.prepare('PRAGMA table_info(tools)').all() as { name: string }[]
+  if (!tools.some((column) => column.name === 'api_segment')) {
+    db.exec('ALTER TABLE tools ADD COLUMN api_segment TEXT')
+  }
+  repairDuplicateApiSegments(db)
+  db.exec(`
+    DROP INDEX IF EXISTS idx_environments_user_api;
+    DROP INDEX IF EXISTS idx_tools_env_api;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_environments_user_api ON environments(user_id, api_segment);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_tools_env_api ON tools(environment_id, api_segment);
+  `)
+}
 
 /** 旧版本环境表存有出口白名单和私网开关，取消限制后移除这两列。 */
 function dropLegacyEnvironmentColumns(db: Db): void {
@@ -421,6 +533,7 @@ export function openDatabase(file: string): Db {
   db.pragma('busy_timeout = 5000')
   db.exec(SCHEMA)
   dropLegacyEnvironmentColumns(db)
+  ensureApiSegmentColumns(db)
   return db
 }
 

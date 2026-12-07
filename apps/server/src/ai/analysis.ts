@@ -11,14 +11,22 @@ import {
   type JsonValue,
   type ToolSpec,
 } from '@webxport/core'
-import { badRequest, notFound } from '../api-errors.js'
+import { badRequest, conflict, notFound } from '../api-errors.js'
+import {
+  assertToolSegmentAvailable,
+  deriveToolSegment,
+  toolApiPath,
+  uniqueToolSegment,
+} from '../api-path.js'
 import { decryptString, encryptString } from '../crypto.js'
 import { upsertEnvVars, type EnvVarValue } from '../env-vars.js'
 import {
+  isUniqueConstraintError,
   many,
   one,
   run,
   type AnalysisSessionRow,
+  type Db,
   type EnvironmentRow,
   type EnvVarRow,
   type ExchangeRow,
@@ -91,6 +99,13 @@ export type AnalysisQuestion =
       readonly default?: boolean
     }
 
+export interface AnalysisApiPath {
+  readonly environmentSegment: string
+  readonly toolSegment: string
+  readonly path: string
+  readonly locked: boolean
+}
+
 export interface PublicAnalysisSession {
   readonly id: string
   readonly recordingId: string
@@ -104,6 +119,7 @@ export interface PublicAnalysisSession {
   readonly spec: ToolSpec | null
   readonly warnings: readonly string[]
   readonly toolId: string | null
+  readonly api: AnalysisApiPath
   readonly error: string | null
   readonly createdAt: number
   readonly updatedAt: number
@@ -124,8 +140,54 @@ function parseJson<T>(value: string | null, fallback: T): T {
   }
 }
 
-export function publicSession(row: AnalysisSessionRow): PublicAnalysisSession {
+/** 展示草稿的正式 API 端点；未创建工具时给出经过环境内去重的建议工具段。 */
+function analysisApiPath(
+  db: Db,
+  row: AnalysisSessionRow,
+  plan: AnalysisPlan | null,
+): AnalysisApiPath {
+  const environment = one<EnvironmentRow>(
+    db,
+    'SELECT * FROM environments WHERE id = @id',
+    { id: row.environment_id },
+  )
+  if (environment === undefined) {
+    return { environmentSegment: '', toolSegment: '', path: '', locked: false }
+  }
+  const environmentSegment = environment.api_segment ?? ''
+  if (row.tool_id !== null) {
+    const tool = one<ToolRow>(
+      db,
+      'SELECT * FROM tools WHERE id = @id AND user_id = @userId',
+      { id: row.tool_id, userId: row.user_id },
+    )
+    if (tool !== undefined) {
+      const toolSegment = tool.api_segment ?? ''
+      return {
+        environmentSegment,
+        toolSegment,
+        path: toolApiPath(environmentSegment, toolSegment),
+        locked: tool.current_version_id !== null,
+      }
+    }
+  }
+  const toolSegment = uniqueToolSegment(
+    db,
+    environment.id,
+    deriveToolSegment(plan?.tool.slug ?? '', plan?.tool.name ?? 'tool'),
+    null,
+  )
+  return {
+    environmentSegment,
+    toolSegment,
+    path: toolApiPath(environmentSegment, toolSegment),
+    locked: false,
+  }
+}
+
+export function publicSession(db: Db, row: AnalysisSessionRow): PublicAnalysisSession {
   const spec = parseJson<ToolSpec | null>(row.spec, null)
+  const plan = parseJson<AnalysisPlan | null>(row.plan, null)
   return {
     id: row.id,
     recordingId: row.recording_id,
@@ -133,12 +195,13 @@ export function publicSession(row: AnalysisSessionRow): PublicAnalysisSession {
     status: row.status,
     provider: row.provider,
     model: row.model,
-    plan: parseJson<AnalysisPlan | null>(row.plan, null),
+    plan,
     questions: parseJson<AnalysisQuestion[]>(row.questions, []),
     answers: parseJson<Record<string, JsonValue>>(row.answers, {}),
     spec,
     warnings: parseJson<string[]>(row.warnings, []),
     toolId: row.tool_id,
+    api: analysisApiPath(db, row, plan),
     error: row.error,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -169,7 +232,7 @@ export function latestSession(
     'SELECT * FROM analysis_sessions WHERE recording_id = @recordingId AND user_id = @userId ORDER BY created_at DESC LIMIT 1',
     { recordingId, userId },
   )
-  return row === undefined ? null : publicSession(row)
+  return row === undefined ? null : publicSession(db, row)
 }
 
 function loadRecording(
@@ -848,7 +911,8 @@ export function createToolFromSession(
   deps: RouteDeps,
   session: AnalysisSessionRow,
   publish: boolean,
-): { toolId: string; slug: string; published: boolean } {
+  requestedToolSegment: string | null,
+): { toolId: string; slug: string; apiPath: string; published: boolean } {
   const spec = parseJson<ToolSpec | null>(session.spec, null)
   const plan = parseJson<AnalysisPlan | null>(session.plan, null)
   if (spec === null || plan === null) {
@@ -858,6 +922,12 @@ export function createToolFromSession(
   const name = plan.tool.name.trim() === '' ? 'AI 工具' : plan.tool.name.trim()
   const description =
     plan.tool.description.trim() === '' ? `由录制生成：${name}` : plan.tool.description.trim()
+  const environment = one<EnvironmentRow>(
+    deps.db,
+    'SELECT * FROM environments WHERE id = @id AND user_id = @userId',
+    { id: session.environment_id, userId: session.user_id },
+  )
+  if (environment === undefined) throw notFound('分析绑定的环境不存在')
 
   if (session.tool_id !== null) {
     const tool = one<ToolRow>(
@@ -866,55 +936,112 @@ export function createToolFromSession(
       { id: session.tool_id, userId: session.user_id },
     )
     if (tool === undefined) throw notFound('分析关联的工具不存在')
-    run(
-      deps.db,
-      'UPDATE tools SET name = @name, description = @description, draft_spec = @draft, updated_at = @now WHERE id = @id',
-      {
-        name,
-        description,
-        draft: JSON.stringify(validated),
-        now: Date.now(),
-        id: tool.id,
-      },
-    )
-    if (publish) publishExistingTool(deps, tool, validated)
-    run(
-      deps.db,
-      "UPDATE analysis_sessions SET status = 'applied', updated_at = @now WHERE id = @id",
-      { now: Date.now(), id: session.id },
-    )
-    return { toolId: tool.id, slug: tool.slug, published: publish }
+    let apiSegment = tool.api_segment ?? ''
+    if (requestedToolSegment !== null && requestedToolSegment !== apiSegment) {
+      if (tool.current_version_id !== null) {
+        throw conflict('正式 API 端点已在首次发布时固定，不能再修改工具段')
+      }
+      assertToolSegmentAvailable(deps.db, environment, requestedToolSegment, tool.id)
+      apiSegment = requestedToolSegment
+    }
+    if (apiSegment === '') {
+      apiSegment = uniqueToolSegment(
+        deps.db,
+        environment.id,
+        deriveToolSegment(tool.slug, name),
+        tool.id,
+      )
+    }
+    try {
+      deps.db.transaction(() => {
+        run(
+          deps.db,
+          `UPDATE tools SET name = @name, description = @description, draft_spec = @draft,
+           api_segment = @apiSegment, updated_at = @now WHERE id = @id`,
+          {
+            name,
+            description,
+            draft: JSON.stringify(validated),
+            apiSegment,
+            now: Date.now(),
+            id: tool.id,
+          },
+        )
+        if (publish) publishExistingTool(deps, tool, validated)
+        run(
+          deps.db,
+          "UPDATE analysis_sessions SET status = 'applied', updated_at = @now WHERE id = @id",
+          { now: Date.now(), id: session.id },
+        )
+      })()
+    } catch (error) {
+      if (isUniqueConstraintError(error, 'tools', ['environment_id', 'api_segment'])) {
+        throw conflict(`工具段「${apiSegment}」已被其他请求占用，请重试`)
+      }
+      throw error
+    }
+    return {
+      toolId: tool.id,
+      slug: tool.slug,
+      apiPath: toolApiPath(environment.api_segment ?? '', apiSegment),
+      published: publish,
+    }
   }
 
   const suggestedSlug = analysisToolSlugSchema.safeParse(plan.tool.slug)
   const slug = uniqueSlug(deps.db, suggestedSlug.success ? suggestedSlug.data : deriveSlug(name))
+  let apiSegment: string
+  if (requestedToolSegment === null) {
+    apiSegment = uniqueToolSegment(deps.db, environment.id, deriveToolSegment(slug, name), null)
+  } else {
+    assertToolSegmentAvailable(deps.db, environment, requestedToolSegment, null)
+    apiSegment = requestedToolSegment
+  }
   const toolId = randomUUID()
   const now = Date.now()
-  run(
-    deps.db,
-    `INSERT INTO tools (id, user_id, environment_id, slug, name, description, status, draft_spec, current_version_id, created_at, updated_at)
-     VALUES (@id, @userId, @environmentId, @slug, @name, @description, 'draft', @draft, NULL, @createdAt, @updatedAt)`,
-    {
-      id: toolId,
-      userId: session.user_id,
-      environmentId: session.environment_id,
-      slug,
-      name,
-      description,
-      draft: JSON.stringify(validated),
-      createdAt: now,
-      updatedAt: now,
-    },
-  )
-  const tool = one<ToolRow>(deps.db, 'SELECT * FROM tools WHERE id = @id', { id: toolId })
-  if (tool === undefined) throw new Error('工具创建后读取失败')
-  if (publish) publishExistingTool(deps, tool, validated)
-  run(
-    deps.db,
-    "UPDATE analysis_sessions SET status = 'applied', tool_id = @toolId, updated_at = @now WHERE id = @id",
-    { toolId, now: Date.now(), id: session.id },
-  )
-  return { toolId, slug, published: publish }
+  try {
+    deps.db.transaction(() => {
+      run(
+        deps.db,
+        `INSERT INTO tools (id, user_id, environment_id, slug, api_segment, name, description, status, draft_spec, current_version_id, created_at, updated_at)
+         VALUES (@id, @userId, @environmentId, @slug, @apiSegment, @name, @description, 'draft', @draft, NULL, @createdAt, @updatedAt)`,
+        {
+          id: toolId,
+          userId: session.user_id,
+          environmentId: session.environment_id,
+          slug,
+          apiSegment,
+          name,
+          description,
+          draft: JSON.stringify(validated),
+          createdAt: now,
+          updatedAt: now,
+        },
+      )
+      const tool = one<ToolRow>(deps.db, 'SELECT * FROM tools WHERE id = @id', { id: toolId })
+      if (tool === undefined) throw new Error('工具创建后读取失败')
+      if (publish) publishExistingTool(deps, tool, validated)
+      run(
+        deps.db,
+        "UPDATE analysis_sessions SET status = 'applied', tool_id = @toolId, updated_at = @now WHERE id = @id",
+        { toolId, now: Date.now(), id: session.id },
+      )
+    })()
+  } catch (error) {
+    if (isUniqueConstraintError(error, 'tools', ['environment_id', 'api_segment'])) {
+      throw conflict(`工具段「${apiSegment}」已被其他请求占用，请重试`)
+    }
+    if (isUniqueConstraintError(error, 'tools', ['slug'])) {
+      throw conflict('工具标识已被占用，请重试')
+    }
+    throw error
+  }
+  return {
+    toolId,
+    slug,
+    apiPath: toolApiPath(environment.api_segment ?? '', apiSegment),
+    published: publish,
+  }
 }
 
 const AI_TIMEOUT_MS = 180_000
@@ -1019,7 +1146,7 @@ export async function analyzeRecording(
         updatedAt: Date.now(),
       },
     )
-    return publicSession(getSession(deps.db, sessionId, userId))
+    return publicSession(deps.db, getSession(deps.db, sessionId, userId))
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     run(
@@ -1027,7 +1154,7 @@ export async function analyzeRecording(
       `UPDATE analysis_sessions SET status = 'failed', error = @error, updated_at = @updatedAt WHERE id = @id`,
       { id: sessionId, error: message, updatedAt: Date.now() },
     )
-    return publicSession(getSession(deps.db, sessionId, userId))
+    return publicSession(deps.db, getSession(deps.db, sessionId, userId))
   }
 }
 
@@ -1111,5 +1238,5 @@ export function applyAnalysisAnswers(
       updatedAt: Date.now(),
     },
   )
-  return publicSession(getSession(deps.db, session.id, session.user_id))
+  return publicSession(deps.db, getSession(deps.db, session.id, session.user_id))
 }

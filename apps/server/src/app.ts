@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static'
 import Fastify, { type FastifyInstance } from 'fastify'
 import { WebxportError } from '@webxport/core'
 import { ApiError } from './api-errors.js'
+import { ensureApiSegments } from './api-path.js'
 import { resolveAuth } from './auth.js'
 import { BlobStore } from './blob-store.js'
 import type { ServerConfig } from './config.js'
@@ -18,6 +19,7 @@ import { registerRecordingRoutes } from './routes/recording-routes.js'
 import { registerRunRoutes } from './routes/run-routes.js'
 import { registerAiRoutes } from './routes/ai-routes.js'
 import { registerAnalysisRoutes } from './routes/analysis-routes.js'
+import { registerBusinessApiRoutes } from './routes/business-api-routes.js'
 import { registerToolRoutes } from './routes/tool-routes.js'
 
 export interface AppHandle {
@@ -67,12 +69,15 @@ function cleanupOldData(db: Db, config: ServerConfig, blobs: BlobStore): void {
 /** 组装数据库、路由、MCP 与静态资源；不负责监听端口。 */
 export async function buildApp(config: ServerConfig): Promise<AppHandle> {
   const db = openDatabase(path.join(config.dataDir, 'webxport.db'))
+  ensureApiSegments(db)
   const blobs = new BlobStore(path.join(config.dataDir, 'blobs'), config.masterKey)
   const bootstrap = ensureAdmin(db, config)
 
   const app = Fastify({
     logger: { level: process.env.WEBXPORT_LOG_LEVEL ?? 'info' },
     bodyLimit: 5 * 1024 * 1024,
+    // 正式 API 的工具段允许 128 个字符，默认 100 会在进入路由前返回 414。
+    routerOptions: { maxParamLength: 128 },
   })
 
   if (bootstrap !== null) {
@@ -133,6 +138,7 @@ export async function buildApp(config: ServerConfig): Promise<AppHandle> {
   registerEnvironmentRoutes(app, deps)
   registerRecordingRoutes(app, deps)
   registerToolRoutes(app, deps)
+  registerBusinessApiRoutes(app, deps)
   registerRunRoutes(app, deps)
   registerDesktopRoutes(app, deps)
   registerAiRoutes(app, deps)

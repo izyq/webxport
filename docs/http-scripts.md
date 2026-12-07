@@ -5,7 +5,7 @@
 - **预请求脚本**：请求发出前运行，可以改 URL、请求头、请求体，适合做签名、时间戳、nonce、临时取 token。
 - **请求后脚本**：响应回来后运行，可以检查响应、断言业务是否成功、把需要的值交给后续步骤。
 
-脚本是异步 JavaScript 函数体，直接写 `await` 和 `return`，不需要自己包 `async function`。它运行在服务端的独立 worker 中，不会阻塞控制台或 MCP 服务。
+脚本是异步 JavaScript 函数体，直接写 `await` 和 `return`，不需要自己包 `async function`。它运行在服务端的独立 worker 中，不会阻塞控制台、MCP 或正式业务 API 服务。
 
 > 本文只描述当前已经实现的行为。脚本属于 Tool Spec v3；旧工具（v1/v2）不加脚本时不受影响。
 
@@ -150,7 +150,7 @@ ctx.setHeader('Authorization', 'Bearer ' + ctx.env.ACCESS_TOKEN)
 
 ### 3.4 `ctx.inputs` 和 `ctx.steps`：只读
 
-- `ctx.inputs`：本次 MCP/测试调用传入的参数。可选参数没有传时，对应键可能不存在，读取前请判断。
+- `ctx.inputs`：本次 MCP、正式业务 API 或测试调用传入的参数。可选参数没有传时，对应键可能不存在，读取前请判断。
 - `ctx.steps`：已经执行完的步骤输出。
   - `ctx.steps.step1.status`：步骤 1 的 HTTP 状态码。
   - `ctx.steps.step1.xxx`：步骤 1 的抽取或脚本输出。

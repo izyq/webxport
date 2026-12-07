@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import type { BindingSuggestion, JsonValue, ToolSpec } from '@webxport/core/browser'
 import { apiRequest, messageOf } from '../api'
+import { isValidToolSegment } from '../api-segment'
 import { BackLink, Field, MethodBadge, Modal, Notice, Spinner, StatusChip } from '../components/ui'
 import type { ExchangeDetail, ToolEditorData } from '../types'
 import { InputsEditor } from './tool-editor/InputsEditor'
@@ -73,6 +74,7 @@ export function ToolEditorPage(): React.JSX.Element {
   const specRef = useRef<ToolSpec | null>(null)
   const [name, setName] = useState('')
   const [slug, setSlug] = useState('')
+  const [apiSegment, setApiSegment] = useState('')
   const [description, setDescription] = useState('')
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>(
@@ -101,6 +103,7 @@ export function ToolEditorPage(): React.JSX.Element {
     setDetail(data)
     setName(data.tool.name)
     setSlug(data.tool.slug)
+    setApiSegment(data.tool.apiSegment)
     setDescription(data.tool.description)
     const initial = normalizeSpecForEditor(
       data.draftSpec ?? createStarterSpec(data.environment.id, data.environment.startUrl),
@@ -167,9 +170,10 @@ export function ToolEditorPage(): React.JSX.Element {
       JSON.stringify(spec) !== JSON.stringify(baseline) ||
       name !== detail.tool.name ||
       slug !== detail.tool.slug ||
+      apiSegment !== detail.tool.apiSegment ||
       description !== detail.tool.description
     )
-  }, [detail, spec, baseline, name, slug, description])
+  }, [detail, spec, baseline, name, slug, apiSegment, description])
 
   useEffect(() => {
     if (!dirty) return
@@ -236,6 +240,10 @@ export function ToolEditorPage(): React.JSX.Element {
 
   const save = async (): Promise<boolean> => {
     if (spec === null) return false
+    if (!isValidToolSegment(apiSegment)) {
+      setError('工具段只能包含英文字母、数字、下划线（_）、连字符（-）和点号（.），且必须以字母或数字开头')
+      return false
+    }
     setSaving(true)
     setError(null)
     setNotice(null)
@@ -243,6 +251,7 @@ export function ToolEditorPage(): React.JSX.Element {
       const response = await apiRequest<ToolEditorData>(`/api/tools/${id}`, 'PUT', {
         name,
         slug,
+        apiSegment,
         description,
         draftSpec: spec,
       })
@@ -250,6 +259,10 @@ export function ToolEditorPage(): React.JSX.Element {
         ...response,
         currentVersion: current?.currentVersion ?? null,
       }))
+      setName(response.tool.name)
+      setSlug(response.tool.slug)
+      setApiSegment(response.tool.apiSegment)
+      setDescription(response.tool.description)
       if (response.draftSpec !== null) {
         setBaseline(response.draftSpec)
         specRef.current = response.draftSpec
@@ -272,12 +285,14 @@ export function ToolEditorPage(): React.JSX.Element {
     try {
       const saved = await save()
       if (!saved) return
-      const response = await apiRequest<{ versionId: string; version: number }>(
-        `/api/tools/${id}/publish`,
-        'POST',
-        {},
+      const response = await apiRequest<{
+        versionId: string
+        version: number
+        apiPath: string
+      }>(`/api/tools/${id}/publish`, 'POST', {})
+      setNotice(
+        `已发布 v${response.version}，MCP 客户端现在可以调用；正式 API 端点 ${response.apiPath} 已固定。`,
       )
-      setNotice(`已发布 v${response.version}，MCP 客户端现在可以调用。`)
       await load()
     } catch (publishError) {
       setError(messageOf(publishError))
@@ -448,6 +463,25 @@ export function ToolEditorPage(): React.JSX.Element {
             placeholder="工具描述：这段文字会直接给 AI 看"
             onChange={(event) => setDescription(event.target.value)}
           />
+          <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+            <span className="field-label nowrap">正式 API</span>
+            <span className="mono small muted">
+              POST /api/{detail.environment.apiSegment}/
+            </span>
+            <input
+              className="input input-mono"
+              style={{ width: 200, height: 28 }}
+              value={apiSegment}
+              disabled={detail.tool.currentVersionId !== null}
+              onChange={(event) => setApiSegment(event.target.value)}
+              aria-label="正式 API 工具段"
+            />
+            {detail.tool.currentVersionId === null ? (
+              <span className="small muted">首次发布前可修改工具段</span>
+            ) : (
+              <span className="chip muted">端点已固定</span>
+            )}
+          </div>
         </div>
         <div className="page-actions">
           <button className="btn" type="button" disabled={saving} onClick={() => void save()}>

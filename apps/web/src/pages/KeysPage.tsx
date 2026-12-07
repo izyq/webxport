@@ -70,7 +70,7 @@ export function KeysPage(): React.JSX.Element {
     <div className="page">
       <PageHeader
         title="API Key"
-        subtitle="用于 MCP 客户端连接，以及外部系统推送环境变量。密钥只在创建时显示一次。"
+        subtitle="用于 MCP 客户端连接、正式业务 API 调用，以及外部系统推送环境变量。密钥只在创建时显示一次。"
         actions={
           <button className="btn btn-primary" type="button" onClick={() => setCreating(true)}>
             创建 API Key
@@ -98,7 +98,7 @@ export function KeysPage(): React.JSX.Element {
       ) : keys.length === 0 ? (
         <div className="panel">
           <EmptyState title="还没有 API Key">
-            给 MCP 客户端创建一个带 mcp 权限的 Key；给外部令牌刷新系统创建一个带 env:write 权限的 Key。
+            给 MCP 客户端或正式业务 API 创建一个带 mcp 权限的 Key；给外部令牌刷新系统创建一个带 env:write 权限的 Key。
           </EmptyState>
         </div>
       ) : (
@@ -196,7 +196,7 @@ export function KeysPage(): React.JSX.Element {
             <span>
               mcp
               <span className="small muted" style={{ display: 'block' }}>
-                允许连接 /mcp 并调用已发布的工具。
+                允许连接 /mcp 和调用正式业务 API 中已发布的工具。
               </span>
             </span>
           </label>

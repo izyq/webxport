@@ -39,7 +39,7 @@ export interface RunToolRequest {
   readonly spec: ToolSpec
   readonly toolVersionId: string | null
   readonly inputs: JsonValue
-  readonly trigger: 'mcp' | 'test'
+  readonly trigger: 'mcp' | 'api' | 'test'
   readonly apiKeyId: string | null
 }
 

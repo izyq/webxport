@@ -206,6 +206,9 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     assert.equal(envResponse.response.status, 200)
     const environmentId = (envResponse.response.body as { environment: { id: string } })
       .environment.id
+    const environmentSegment = (
+      envResponse.response.body as { environment: { apiSegment: string } }
+    ).environment.apiSegment
     const varsPath = `/api/environments/${environmentId}/vars`
 
     const createTool = async (slug?: string): Promise<string> => {
@@ -364,7 +367,7 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     })
     assert.equal(created.response.status, 200)
     const createdBody = created.response.body as {
-      tool: { tool: { id: string; slug: string }; draftSpec: ToolSpec }
+      tool: { tool: { id: string; slug: string; apiSegment: string }; draftSpec: ToolSpec }
       warnings: string[]
       envVars: string[]
       suggestions: {
@@ -388,6 +391,40 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
           suggestion.sourceJsonPath === '$.task_id',
       ),
       '应当识别出 task_id 被后续请求引用',
+    )
+    const preserved = await jsonCall(base, cookie, varsPath, 'PUT', {
+      vars: [{ name: 'AUTHORIZATION', value: 'preserved-token' }],
+    })
+    assert.equal(preserved.response.status, 200)
+    const toolsBeforeConflict = await jsonCall(base, cookie, '/api/tools', 'GET', undefined)
+    const toolIdsBeforeConflict = (
+      toolsBeforeConflict.response.body as { tools: { id: string }[] }
+    ).tools.map((item) => item.id)
+    const conflict = await jsonCall(base, cookie, '/api/tools/from-recording', 'POST', {
+      environmentId,
+      name: '订单导出重复',
+      slug: 'Orders-export-conflict',
+      apiSegment: createdBody.tool.tool.apiSegment,
+      exchangeIds: listed.map((item) => item.id),
+    })
+    assert.equal(conflict.response.status, 409)
+    assert.match(
+      JSON.stringify(conflict.response.body),
+      new RegExp(`/api/${environmentSegment}/${createdBody.tool.tool.apiSegment}`),
+    )
+    const varsAfterConflict = await jsonCall(base, cookie, varsPath, 'GET', undefined)
+    assert.equal(
+      (
+        varsAfterConflict.response.body as { vars: { name: string; value: string }[] }
+      ).vars.find((item) => item.name === 'AUTHORIZATION')?.value,
+      'preserved-token',
+    )
+    const toolsAfterConflict = await jsonCall(base, cookie, '/api/tools', 'GET', undefined)
+    assert.deepEqual(
+      (toolsAfterConflict.response.body as { tools: { id: string }[] }).tools.map(
+        (item) => item.id,
+      ),
+      toolIdsBeforeConflict,
     )
 
     const draft = createdBody.tool.draftSpec
@@ -583,6 +620,25 @@ test('录制 → 生成工具 → 发布 → MCP 调用 → 文件下载', { tim
     assert.match(
       JSON.stringify(publishBroken.response.body),
       /NOT_DEFINED/,
+    )
+    const versionsAfterBroken = await jsonCall(
+      base,
+      cookie,
+      `/api/tools/${toolId}/versions`,
+      'GET',
+      undefined,
+    )
+    assert.deepEqual(
+      (versionsAfterBroken.response.body as { versions: { version: number }[] }).versions.map(
+        (item) => item.version,
+      ),
+      [1],
+    )
+    const toolAfterBroken = await jsonCall(base, cookie, `/api/tools/${toolId}`, 'GET', undefined)
+    assert.equal(
+      (toolAfterBroken.response.body as { currentVersion: { version: number } | null })
+        .currentVersion?.version,
+      1,
     )
 
     const invalidSpec: ToolSpec = {
