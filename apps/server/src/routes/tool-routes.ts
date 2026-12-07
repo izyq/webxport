@@ -280,6 +280,9 @@ function insertTool(
 function toolDetail(deps: RouteDeps, tool: ToolRow): {
   tool: ReturnType<typeof publicTool>
   draftSpec: ToolSpec | null
+  publishedSpec: ToolSpec | null
+  apiUrl: string
+  currentVersion: { id: string; version: number; createdAt: number } | null
   envVarNames: string[]
   environment: { id: string; name: string; startUrl: string; apiSegment: string }
 } {
@@ -289,13 +292,32 @@ function toolDetail(deps: RouteDeps, tool: ToolRow): {
     'SELECT * FROM env_vars WHERE environment_id = @id ORDER BY name',
     { id: environment.id },
   )
+  const currentVersion =
+    tool.current_version_id === null
+      ? null
+      : one<ToolVersionRow>(
+          deps.db,
+          'SELECT * FROM tool_versions WHERE id = @id',
+          { id: tool.current_version_id },
+        ) ?? null
+  const publishedSpec =
+    currentVersion === null
+      ? null
+      : parseToolSpec(JSON.parse(currentVersion.spec) as unknown)
+  const publicToolRow = publicTool({
+    ...tool,
+    environment_name: environment.name,
+    environment_api_segment: environment.api_segment,
+  })
   return {
-    tool: publicTool({
-      ...tool,
-      environment_name: environment.name,
-      environment_api_segment: environment.api_segment,
-    }),
+    tool: publicToolRow,
     draftSpec: parseDraft(tool),
+    publishedSpec,
+    apiUrl: `${deps.config.publicUrl}${publicToolRow.apiPath}`,
+    currentVersion:
+      currentVersion === null
+        ? null
+        : { id: currentVersion.id, version: currentVersion.version, createdAt: currentVersion.created_at },
     envVarNames: envVars.map((row) => row.name),
     environment: {
       id: environment.id,
@@ -393,22 +415,7 @@ export function registerToolRoutes(app: FastifyInstance, deps: RouteDeps): void 
     const { user } = requireSession(request.auth)
     const params = request.params as { id: string }
     const tool = getTool(deps.db, params.id, user.id)
-    const detail = toolDetail(deps, tool)
-    const currentVersion =
-      tool.current_version_id === null
-        ? null
-        : one<ToolVersionRow>(
-            deps.db,
-            'SELECT * FROM tool_versions WHERE id = @id',
-            { id: tool.current_version_id },
-          ) ?? null
-    return {
-      ...detail,
-      currentVersion:
-        currentVersion === null
-          ? null
-          : { id: currentVersion.id, version: currentVersion.version, createdAt: currentVersion.created_at },
-    }
+    return toolDetail(deps, tool)
   })
 
   app.put('/api/tools/:id', async (request) => {

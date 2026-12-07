@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import type { BindingSuggestion, JsonValue, ToolSpec } from '@webxport/core/browser'
+import {
+  buildCurlCommand,
+  sampleInputBody,
+  type BindingSuggestion,
+  type JsonValue,
+  type ToolSpec,
+} from '@webxport/core/browser'
 import { apiRequest, messageOf } from '../api'
 import { isValidToolSegment } from '../api-segment'
 import { BackLink, Field, MethodBadge, Modal, Notice, Spinner, StatusChip } from '../components/ui'
@@ -98,6 +104,8 @@ export function ToolEditorPage(): React.JSX.Element {
   const [versions, setVersions] = useState<
     { id: string; version: number; createdAt: number; current: boolean }[] | null
   >(null)
+  const [curlOpen, setCurlOpen] = useState(false)
+  const [curlApiKey, setCurlApiKey] = useState('')
 
   const applyLoaded = (data: ToolEditorData): void => {
     setDetail(data)
@@ -409,6 +417,41 @@ export function ToolEditorPage(): React.JSX.Element {
   }
 
   const methodEditable = selectedStep?.kind === 'http'
+  const canCopyCurl =
+    detail.tool.status === 'enabled' &&
+    detail.tool.currentVersionId !== null &&
+    detail.publishedSpec !== null
+  const curlCommand =
+    detail.publishedSpec === null
+      ? null
+      : buildCurlCommand({
+          url: detail.apiUrl,
+          apiKey: curlApiKey.trim() === '' ? '<API_KEY>' : curlApiKey.trim(),
+          body: sampleInputBody(detail.publishedSpec.inputSchema),
+        })
+
+  const openCurl = (): void => {
+    setCurlApiKey('')
+    setCurlOpen(true)
+  }
+
+  const closeCurl = (): void => {
+    setCurlOpen(false)
+    setCurlApiKey('')
+  }
+
+  const copyCurl = async (command: string): Promise<void> => {
+    try {
+      if (navigator.clipboard === undefined) {
+        throw new Error('当前浏览器不支持剪贴板 API，请手动选择命令复制')
+      }
+      await navigator.clipboard.writeText(command)
+      setNotice('Curl 命令已复制到剪贴板')
+      closeCurl()
+    } catch (copyError) {
+      setError(messageOf(copyError))
+    }
+  }
 
   return (
     <div className="page">
@@ -490,6 +533,22 @@ export function ToolEditorPage(): React.JSX.Element {
           <button className="btn" type="button" onClick={() => setTab('test')}>
             测试
           </button>
+          <button
+            className="btn"
+            type="button"
+            disabled={!canCopyCurl}
+            title={
+              canCopyCurl
+                ? '使用当前发布版本的 inputSchema 生成 Curl 命令'
+                : '只有已启用且已发布的工具可以复制 Curl'
+            }
+            onClick={openCurl}
+          >
+            复制 Curl
+          </button>
+          {canCopyCurl ? null : (
+            <span className="small muted">发布并启用后可复制 Curl</span>
+          )}
           <button
             className="btn btn-primary"
             type="button"
@@ -699,6 +758,58 @@ export function ToolEditorPage(): React.JSX.Element {
           {tab === 'test' ? <TestPanel toolId={detail.tool.id} spec={cloneSpec(spec)} /> : null}
         </div>
       </div>
+
+      {curlOpen && curlCommand !== null ? (
+        <Modal
+          title="复制 Curl"
+          maxWidth={760}
+          onClose={closeCurl}
+          footer={
+            <>
+              <button className="btn" type="button" onClick={closeCurl}>
+                关闭
+              </button>
+              <button
+                className="btn btn-primary"
+                type="button"
+                onClick={() => void copyCurl(curlCommand)}
+              >
+                复制命令
+              </button>
+            </>
+          }
+        >
+          <Field
+            label="API Key"
+            hint="留空时命令使用占位 <API_KEY>。粘贴的真实 Key 只保存在当前页面内存，不会上传或持久化。"
+          >
+            <input
+              className="input input-mono"
+              type="password"
+              autoComplete="off"
+              value={curlApiKey}
+              placeholder="<API_KEY>（可粘贴真实 Key）"
+              onChange={(event) => setCurlApiKey(event.target.value)}
+              autoFocus
+            />
+          </Field>
+          <Field
+            label="Curl 命令"
+            hint={`调用正式 API，使用当前发布版本 v${detail.currentVersion?.version ?? '?'} 的 inputSchema；草稿修改需发布后才会反映。`}
+          >
+            <textarea
+              className="textarea input-mono"
+              style={{ minHeight: 180 }}
+              rows={9}
+              readOnly
+              value={curlCommand}
+            />
+          </Field>
+          <Notice kind="info">
+            命令会以 <span className="mono">application/json</span> 提交示例请求体，所有输入字段均已包含。
+          </Notice>
+        </Modal>
+      ) : null}
 
       {versionsOpen ? (
         <Modal title="版本历史" onClose={() => setVersionsOpen(false)}>

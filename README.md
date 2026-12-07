@@ -207,6 +207,19 @@ curl -X POST http://127.0.0.1:8787/api/ceshihuanjingerp/orders_query \
 
 正式 API 与 MCP 共用已发布版本、Runner、超时、出站限制和运行记录。常见错误：参数校验失败 `400`，Key 缺失或无 `mcp` 权限 `401`，端点不存在、未启用或未发布 `404`，工具段冲突 `409`，上游 HTTP 错误 `502`，运行超时 `504`。
 
+### OpenAPI 文档
+
+每个环境提供 OpenAPI 3.0.3 文档，API Key 通过 `key` 查询参数传入：
+
+```
+GET /api/{环境段}/swagger.json?key=wx_...
+```
+
+- `key` 必须是有效的、带 `mcp` 权限的 API Key；按 Key 所属用户和环境段定位环境，控制台登录 Cookie 不能替代。也兼容 `Authorization: Bearer wx_...`，同时存在时以 URL 的 `key` 为准。
+- Key 缺失、无效或无 `mcp` 权限返回 `401`；环境不存在或不属于 Key 所属用户返回 `404`。
+- 文档只包含已启用且有当前发布版本的工具，请求体使用发布版 `inputSchema`；工具调用仍使用 OpenAPI 的 `bearerAuth` 安全方案，文档获取用的 Key 不会写入文档。
+- 服务端请求日志会将 `key` 查询参数脱敏为 `REDACTED`。
+
 ## 配置
 
 | 变量 | 默认值 | 说明 |

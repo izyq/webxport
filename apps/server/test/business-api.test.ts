@@ -123,6 +123,72 @@ function jsonSpec(environmentId: string, target: string): ToolSpec {
   }
 }
 
+function jsonSpecWithNote(environmentId: string, target: string): ToolSpec {
+  const spec = jsonSpec(environmentId, target)
+  return {
+    ...spec,
+    inputSchema: {
+      ...spec.inputSchema,
+      properties: {
+        ...spec.inputSchema.properties,
+        note: { type: 'string', description: '备注' },
+      },
+    },
+  }
+}
+
+interface SwaggerDocument {
+  openapi: string
+  info: { title: string; version: string }
+  servers: { url: string }[]
+  components: {
+    securitySchemes: { bearerAuth: { type: string; scheme: string } }
+    schemas: Record<string, unknown>
+  }
+  paths: Record<
+    string,
+    {
+      post: {
+        operationId: string
+        summary: string
+        description: string
+        security: { bearerAuth: unknown[] }[]
+        requestBody: { content: { 'application/json': { schema: unknown } } }
+        responses: Record<string, unknown>
+      }
+    }
+  >
+}
+
+async function fetchSwaggerWithKey(
+  base: string,
+  segment: string,
+  headers: Record<string, string>,
+  key: string | null,
+): Promise<{
+  status: number
+  document: SwaggerDocument | null
+}> {
+  const query = key === null ? '' : `?key=${encodeURIComponent(key)}`
+  const response = await fetch(`${base}/api/${segment}/swagger.json${query}`, { headers })
+  const text = await response.text()
+  return {
+    status: response.status,
+    document: response.ok ? (JSON.parse(text) as SwaggerDocument) : null,
+  }
+}
+
+async function fetchSwagger(
+  base: string,
+  segment: string,
+  headers: Record<string, string>,
+): Promise<{
+  status: number
+  document: SwaggerDocument | null
+}> {
+  return fetchSwaggerWithKey(base, segment, headers, null)
+}
+
 function artifactSpec(environmentId: string, target: string): ToolSpec {
   return {
     version: 1,
@@ -254,6 +320,166 @@ test('正式业务 API：路径生成、发布固定、鉴权与文件输出', {
       JSON.stringify(['mcp']),
       Date.now(),
     )
+
+    // 环境段只在用户内唯一：另一个用户可以使用相同段，OpenAPI 必须按 Key 所属用户隔离。
+    const otherSpec = jsonSpec('other-env', fixture.base)
+    const otherNow = Date.now()
+    app.db.prepare(
+      `INSERT INTO environments (id, user_id, name, start_url, api_segment, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run('other-env', 'other-user', '其他用户环境', fixture.base, 'ceshihuanjingerp', otherNow, otherNow)
+    app.db.prepare(
+      `INSERT INTO environments (id, user_id, name, start_url, api_segment, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run('other-only-env', 'other-user', '仅其他用户环境', fixture.base, 'other_only', otherNow, otherNow)
+    app.db.prepare(
+      `INSERT INTO tools (id, user_id, environment_id, slug, api_segment, name, description,
+         status, draft_spec, current_version_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'other-tool',
+      'other-user',
+      'other-env',
+      'other_orders',
+      'other_orders',
+      '其他用户工具',
+      '不应出现在当前用户的文档里',
+      'enabled',
+      JSON.stringify(otherSpec),
+      'other-version',
+      otherNow,
+      otherNow,
+    )
+    app.db.prepare(
+      `INSERT INTO tool_versions (id, tool_id, version, spec, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run('other-version', 'other-tool', 1, JSON.stringify(otherSpec), otherNow)
+
+    const noKeySwagger = await fetchSwagger(base, 'ceshihuanjingerp', {})
+    assert.equal(noKeySwagger.status, 401)
+    const emptyKeySwagger = await fetchSwaggerWithKey(base, 'ceshihuanjingerp', {}, '')
+    assert.equal(emptyKeySwagger.status, 401)
+    const sessionSwagger = await fetchSwagger(base, 'ceshihuanjingerp', { Cookie: cookie })
+    assert.equal(sessionSwagger.status, 401)
+    const invalidKeySwagger = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      {},
+      'wx_invalid_key',
+    )
+    assert.equal(invalidKeySwagger.status, 401)
+    const wrongScopeSwagger = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      {},
+      envKey,
+    )
+    assert.equal(wrongScopeSwagger.status, 401)
+    const queryKeyWithSession = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      { Cookie: cookie },
+      apiKey,
+    )
+    assert.equal(queryKeyWithSession.status, 200)
+    const otherUserSwagger = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      {},
+      otherToken,
+    )
+    assert.equal(otherUserSwagger.status, 200)
+    assert.deepEqual(Object.keys(otherUserSwagger.document?.paths ?? {}), [
+      '/api/ceshihuanjingerp/other_orders',
+    ])
+    const missingEnvironmentSwagger = await fetchSwaggerWithKey(base, 'not_here', {}, apiKey)
+    assert.equal(missingEnvironmentSwagger.status, 404)
+    const unownedEnvironmentSwagger = await fetchSwaggerWithKey(base, 'other_only', {}, apiKey)
+    assert.equal(unownedEnvironmentSwagger.status, 404)
+
+    // 兼容入口：Authorization: Bearer 仍可获取文档，且不会被有效会话 Cookie 覆盖。
+    const bearerCompatibleSwagger = await fetchSwagger(base, 'ceshihuanjingerp', {
+      Authorization: `Bearer ${apiKey}`,
+    })
+    assert.equal(bearerCompatibleSwagger.status, 200)
+    const bearerWithSessionSwagger = await fetchSwagger(base, 'ceshihuanjingerp', {
+      Authorization: `Bearer ${apiKey}`,
+      Cookie: cookie,
+    })
+    assert.equal(bearerWithSessionSwagger.status, 200)
+
+    const swagger = await fetchSwaggerWithKey(base, 'ceshihuanjingerp', {}, apiKey)
+    assert.equal(swagger.status, 200)
+    const document = swagger.document
+    assert.ok(document !== null)
+    assert.equal(document.openapi, '3.0.3')
+    assert.deepEqual(document.servers, [{ url: config.publicUrl }])
+    assert.deepEqual(document.components.securitySchemes.bearerAuth, {
+      type: 'http',
+      scheme: 'bearer',
+      description: '带 mcp 权限的 API Key，格式为 Bearer wx_...',
+    })
+    assert.deepEqual(Object.keys(document.paths), ['/api/ceshihuanjingerp/orders_query'])
+    const operation = document.paths['/api/ceshihuanjingerp/orders_query']?.post
+    assert.ok(operation !== undefined)
+    assert.equal(operation.operationId, 'orders_query')
+    assert.equal(operation.summary, '查询订单')
+    assert.deepEqual(operation.security, [{ bearerAuth: [] }])
+    assert.deepEqual(operation.requestBody.content['application/json'].schema, {
+      type: 'object',
+      properties: { status: { type: 'string', description: '订单状态' } },
+      required: ['status'],
+      additionalProperties: false,
+    })
+    for (const status of ['200', '400', '401', '404', '500', '502', '504']) {
+      assert.ok(operation.responses[status] !== undefined, `缺少 ${status} 响应定义`)
+    }
+    const documentText = JSON.stringify(document)
+    assert.equal(documentText.includes('fixture-token'), false)
+    assert.equal(documentText.includes('API_TOKEN'), false)
+    assert.equal(documentText.includes('steps'), false)
+    assert.equal(documentText.includes('items?status'), false)
+    assert.equal(documentText.includes(apiKey), false)
+
+    const emptySwagger = await fetchSwaggerWithKey(base, 'tools2', {}, apiKey)
+    assert.equal(emptySwagger.status, 200)
+    assert.deepEqual(emptySwagger.document?.paths, {})
+    assert.equal(emptySwagger.document?.openapi, '3.0.3')
+
+    const modifiedDraft = jsonSpecWithNote(environmentId, fixture.base)
+    const draftUpdate = await jsonCall(base, cookie, `/api/tools/${toolId}`, 'PUT', {
+      draftSpec: modifiedDraft,
+    })
+    assert.equal(draftUpdate.status, 200)
+    const draftUpdateBody = draftUpdate.body as { publishedSpec: ToolSpec; apiUrl: string }
+    assert.equal('note' in draftUpdateBody.publishedSpec.inputSchema.properties, false)
+    assert.equal(draftUpdateBody.apiUrl, `${config.publicUrl}/api/ceshihuanjingerp/orders_query`)
+    const detailAfterDraft = await jsonCall(base, cookie, `/api/tools/${toolId}`, 'GET', undefined)
+    assert.equal(detailAfterDraft.status, 200)
+    const detailBody = detailAfterDraft.body as {
+      draftSpec: ToolSpec
+      publishedSpec: ToolSpec
+      apiUrl: string
+    }
+    assert.equal('note' in detailBody.draftSpec.inputSchema.properties, true)
+    assert.equal('note' in detailBody.publishedSpec.inputSchema.properties, false)
+    assert.equal(
+      detailBody.apiUrl,
+      `${config.publicUrl}/api/ceshihuanjingerp/orders_query`,
+    )
+    const swaggerBeforePublish = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      {},
+      apiKey,
+    )
+    const schemaBeforePublish = swaggerBeforePublish.document?.paths[
+      '/api/ceshihuanjingerp/orders_query'
+    ]?.post.requestBody.content['application/json'].schema as
+      | { properties: Record<string, unknown> }
+      | undefined
+    assert.ok(schemaBeforePublish !== undefined)
+    assert.equal('note' in schemaBeforePublish.properties, false)
 
     const endpoint = `${base}/api/ceshihuanjingerp/orders_query`
     const ok = await fetch(endpoint, {
@@ -402,6 +628,15 @@ test('正式业务 API：路径生成、发布固定、鉴权与文件输出', {
       body: JSON.stringify({}),
     })
     assert.equal(unfinished.status, 404)
+    const afterUnpublishedTool = await fetchSwaggerWithKey(
+      base,
+      'ceshihuanjingerp',
+      {},
+      apiKey,
+    )
+    assert.deepEqual(Object.keys(afterUnpublishedTool.document?.paths ?? {}), [
+      '/api/ceshihuanjingerp/orders_query',
+    ])
 
     const conflictTool = await jsonCall(base, cookie, '/api/tools', 'POST', {
       environmentId,
@@ -483,6 +718,15 @@ test('正式业务 API：路径生成、发布固定、鉴权与文件输出', {
       body: JSON.stringify({ status: 'paid' }),
     })
     assert.equal(disabled.status, 404)
+    const disabledSwagger = await fetchSwaggerWithKey(base, 'ceshihuanjingerp', {}, apiKey)
+    assert.equal(
+      Object.hasOwn(disabledSwagger.document?.paths ?? {}, '/api/ceshihuanjingerp/orders_query'),
+      false,
+    )
+    assert.equal(
+      Object.hasOwn(disabledSwagger.document?.paths ?? {}, '/api/ceshihuanjingerp/export_file'),
+      true,
+    )
     await jsonCall(base, cookie, `/api/tools/${toolId}/publish`, 'POST', {})
     const enabledAgain = await fetch(endpoint, {
       method: 'POST',
@@ -490,6 +734,11 @@ test('正式业务 API：路径生成、发布固定、鉴权与文件输出', {
       body: JSON.stringify({ status: 'paid' }),
     })
     assert.equal(enabledAgain.status, 200)
+    const enabledSwagger = await fetchSwaggerWithKey(base, 'ceshihuanjingerp', {}, apiKey)
+    assert.equal(
+      Object.hasOwn(enabledSwagger.document?.paths ?? {}, '/api/ceshihuanjingerp/orders_query'),
+      true,
+    )
 
     assert.equal(secondId === '', false)
   } finally {

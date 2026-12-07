@@ -96,6 +96,8 @@ export interface ToolSummary {
 export interface ToolEditorData {
   tool: ToolSummary
   draftSpec: ToolSpec | null
+  publishedSpec: ToolSpec | null
+  apiUrl: string
   envVarNames: string[]
   environment: {
     id: string

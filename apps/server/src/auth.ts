@@ -11,9 +11,15 @@ import {
   type UserRow,
 } from './db.js'
 
+export type ApiKeyAuth = {
+  readonly kind: 'api_key'
+  readonly user: UserRow
+  readonly apiKey: ApiKeyRow
+}
+
 export type AuthContext =
   | { readonly kind: 'session'; readonly user: UserRow; readonly sessionId: string }
-  | { readonly kind: 'api_key'; readonly user: UserRow; readonly apiKey: ApiKeyRow }
+  | ApiKeyAuth
   | { readonly kind: 'device'; readonly user: UserRow; readonly device: DeviceRow }
 
 interface SessionJoinRow extends SessionRow {
@@ -34,11 +40,36 @@ export function apiKeyScopes(row: ApiKeyRow): string[] {
   return parseScopes(row.scopes)
 }
 
+/** 从 Authorization 头解析 Bearer 令牌。 */
+export function bearerToken(header: string | undefined): string | undefined {
+  if (header === undefined) return undefined
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
+  return match?.[1]
+}
+
+/** 只解析 API Key，不受登录会话影响，供必须使用 API Key 的端点复用。 */
+export function resolveApiKeyAuth(db: Db, token: string): ApiKeyAuth | null {
+  if (!token.startsWith('wx_')) return null
+  const now = Date.now()
+  const apiKey = one<ApiKeyRow>(
+    db,
+    'SELECT * FROM api_keys WHERE key_hash = @hash AND revoked_at IS NULL',
+    { hash: hashToken(token) },
+  )
+  if (apiKey === undefined) return null
+  const user = one<UserRow>(db, 'SELECT * FROM users WHERE id = @id', { id: apiKey.user_id })
+  if (user === undefined) return null
+  if (apiKey.last_used_at === null || now - apiKey.last_used_at > 60_000) {
+    run(db, 'UPDATE api_keys SET last_used_at = @now WHERE id = @id', { now, id: apiKey.id })
+  }
+  return { kind: 'api_key', user, apiKey }
+}
+
 /** 根据会话 Cookie 或 Bearer 令牌解析调用者身份。 */
 export function resolveAuth(
   db: Db,
   sessionToken: string | undefined,
-  bearerToken: string | undefined,
+  bearerTokenValue: string | undefined,
 ): AuthContext | null {
   const now = Date.now()
   if (sessionToken !== undefined && sessionToken !== '') {
@@ -63,28 +94,16 @@ export function resolveAuth(
     }
   }
 
-  if (bearerToken === undefined) return null
+  if (bearerTokenValue === undefined) return null
 
-  if (bearerToken.startsWith('wx_')) {
-    const apiKey = one<ApiKeyRow>(
-      db,
-      'SELECT * FROM api_keys WHERE key_hash = @hash AND revoked_at IS NULL',
-      { hash: hashToken(bearerToken) },
-    )
-    if (apiKey === undefined) return null
-    const user = one<UserRow>(db, 'SELECT * FROM users WHERE id = @id', { id: apiKey.user_id })
-    if (user === undefined) return null
-    if (apiKey.last_used_at === null || now - apiKey.last_used_at > 60_000) {
-      run(db, 'UPDATE api_keys SET last_used_at = @now WHERE id = @id', { now, id: apiKey.id })
-    }
-    return { kind: 'api_key', user, apiKey }
-  }
+  const apiKeyAuth = resolveApiKeyAuth(db, bearerTokenValue)
+  if (apiKeyAuth !== null) return apiKeyAuth
 
-  if (bearerToken.startsWith('wxd_')) {
+  if (bearerTokenValue.startsWith('wxd_')) {
     const device = one<DeviceRow>(
       db,
       'SELECT * FROM desktop_devices WHERE token_hash = @hash',
-      { hash: hashToken(bearerToken) },
+      { hash: hashToken(bearerTokenValue) },
     )
     if (device === undefined) return null
     const user = one<UserRow>(db, 'SELECT * FROM users WHERE id = @id', { id: device.user_id })

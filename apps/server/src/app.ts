@@ -1,11 +1,11 @@
 import path from 'node:path'
 import cookie from '@fastify/cookie'
 import fastifyStatic from '@fastify/static'
-import Fastify, { type FastifyInstance } from 'fastify'
+import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
 import { WebxportError } from '@webxport/core'
 import { ApiError } from './api-errors.js'
 import { ensureApiSegments } from './api-path.js'
-import { resolveAuth } from './auth.js'
+import { bearerToken, resolveAuth } from './auth.js'
 import { BlobStore } from './blob-store.js'
 import type { ServerConfig } from './config.js'
 import { ensureAdmin, many, openDatabase, run, type Db } from './db.js'
@@ -30,10 +30,36 @@ export interface AppHandle {
   readonly close: () => Promise<void>
 }
 
-function bearerToken(header: string | undefined): string | undefined {
-  if (header === undefined) return undefined
-  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
-  return match?.[1]
+const REDACTED_QUERY_VALUE = 'REDACTED'
+
+/** 请求日志脱敏：只替换 query 中的 key 参数，避免 Swagger API Key 进入日志。 */
+export function redactLogUrl(rawUrl: string): string {
+  const queryStart = rawUrl.indexOf('?')
+  if (queryStart < 0) return rawUrl
+  const params = new URLSearchParams(rawUrl.slice(queryStart + 1))
+  if (!params.has('key')) return rawUrl
+  params.set('key', REDACTED_QUERY_VALUE)
+  return `${rawUrl.slice(0, queryStart)}?${params.toString()}`
+}
+
+/** 保持 Fastify 默认 req 日志字段，仅对 URL 做 key 参数脱敏。 */
+function requestLogValue(request: FastifyRequest): {
+  method: string
+  url: string
+  version: string | undefined
+  host: string
+  remoteAddress: string
+  remotePort: number | undefined
+} {
+  const acceptVersion = request.headers['accept-version']
+  return {
+    method: request.method,
+    url: redactLogUrl(request.url),
+    version: typeof acceptVersion === 'string' ? acceptVersion : undefined,
+    host: request.host,
+    remoteAddress: request.ip,
+    remotePort: request.raw.socket?.remotePort,
+  }
 }
 
 function cleanupOldData(db: Db, config: ServerConfig, blobs: BlobStore): void {
@@ -74,7 +100,10 @@ export async function buildApp(config: ServerConfig): Promise<AppHandle> {
   const bootstrap = ensureAdmin(db, config)
 
   const app = Fastify({
-    logger: { level: process.env.WEBXPORT_LOG_LEVEL ?? 'info' },
+    logger: {
+      level: process.env.WEBXPORT_LOG_LEVEL ?? 'info',
+      serializers: { req: requestLogValue },
+    },
     bodyLimit: 5 * 1024 * 1024,
     // 正式 API 的工具段允许 128 个字符，默认 100 会在进入路由前返回 414。
     routerOptions: { maxParamLength: 128 },
