@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { JsonValue } from '@webxport/core/browser'
-import { apiRequest, messageOf, shortPath } from '../api'
+import { apiRequest, messageOf } from '../api'
 import { isValidToolSegment } from '../api-segment'
 import { ExchangeSelectionActions } from '../components/ExchangeSelectionActions'
+import { RecordingExchangesTable } from '../components/RecordingExchangesTable'
 import {
   BackLink,
   EmptyState,
-  MethodBadge,
   Modal,
   Notice,
   PageHeader,
@@ -379,7 +379,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
             <div>
               <h2>选择要分析的请求</h2>
               <div className="small muted" style={{ marginTop: 3 }}>
-                只有勾选的请求会进入 AI 摘要和工具步骤；默认选中 XHR / Fetch。
+                点击请求查看详情。勾选的请求会进入 AI 摘要和工具步骤，默认勾选 XHR / Fetch。
               </div>
             </div>
             <ExchangeSelectionActions
@@ -398,45 +398,7 @@ export function RecordingAnalysisPage(): React.JSX.Element {
               <div className="small muted">这次录制没有捕获到请求。</div>
             ) : (
               <div className="table-wrap" style={{ maxHeight: 360, overflowY: 'auto' }}>
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th style={{ width: 36 }} />
-                      <th style={{ width: 48 }}>#</th>
-                      <th>请求</th>
-                      <th>类型</th>
-                      <th>状态</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {exchanges.map((exchange) => (
-                      <tr
-                        key={exchange.id}
-                        className="clickable"
-                        onClick={() => toggle(exchange.id)}
-                      >
-                        <td onClick={(event) => event.stopPropagation()}>
-                          <input
-                            type="checkbox"
-                            checked={selected.has(exchange.id)}
-                            onChange={() => toggle(exchange.id)}
-                          />
-                        </td>
-                        <td className="mono muted">{exchange.seq}</td>
-                        <td>
-                          <div className="row">
-                            <MethodBadge method={exchange.method} />
-                            <span className="mono" title={exchange.url}>
-                              {shortPath(exchange.url)}
-                            </span>
-                          </div>
-                        </td>
-                        <td className="small muted">{exchange.type}</td>
-                        <td className="mono">{exchange.status ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <RecordingExchangesTable key={id} exchanges={exchanges} selected={selected} onToggle={toggle} />
               </div>
             )}
           </div>

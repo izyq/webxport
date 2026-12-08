@@ -1,64 +1,21 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { apiRequest, formatBytes, formatTime, messageOf, shortPath } from '../api'
+import { apiRequest, formatTime, messageOf } from '../api'
 import { ExchangeSelectionActions } from '../components/ExchangeSelectionActions'
+import { RecordingExchangesTable } from '../components/RecordingExchangesTable'
 import {
   BackLink,
   Field,
-  MethodBadge,
   Modal,
   Notice,
   Spinner,
   StatusChip,
 } from '../components/ui'
 import type {
-  BodyView,
   CreateFromRecordingResponse,
-  ExchangeDetail,
   ExchangeSummary,
   Recording,
 } from '../types'
-
-function BodyPanel(props: { body: BodyView; label: string }): React.JSX.Element {
-  const { body } = props
-  return (
-    <div>
-      <div className="subhead">
-        <h3>{props.label}</h3>
-        <span className="small muted">
-          {body.contentType ?? '无 content-type'} · {formatBytes(body.size)}
-          {body.truncated ? ' · 已截断' : ''}
-        </span>
-      </div>
-      {body.kind === 'none' ? (
-        <div className="muted small">没有内容</div>
-      ) : body.kind === 'base64' ? (
-        <div className="muted small">二进制内容不在界面中展开。</div>
-      ) : (
-        <pre className="code">{body.text ?? ''}</pre>
-      )}
-    </div>
-  )
-}
-
-function HeadersPanel(props: { title: string; headers: [string, string][] }): React.JSX.Element {
-  return (
-    <div>
-      <div className="subhead">
-        <h3>{props.title}</h3>
-        <span className="small muted">{props.headers.length} 项</span>
-      </div>
-      <div className="header-list">
-        {props.headers.map(([name, value], index) => (
-          <div className="header-line" key={`${name}-${index}`}>
-            <span>{name}</span>
-            <span>{value}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
 
 export function RecordingDetailPage(): React.JSX.Element {
   const params = useParams<{ id: string }>()
@@ -67,9 +24,6 @@ export function RecordingDetailPage(): React.JSX.Element {
   const [recording, setRecording] = useState<Recording | null>(null)
   const [exchanges, setExchanges] = useState<ExchangeSummary[] | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [expanded, setExpanded] = useState<string | null>(null)
-  const [detail, setDetail] = useState<ExchangeDetail | null>(null)
-  const [detailLoading, setDetailLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
   const [toolName, setToolName] = useState('')
@@ -118,29 +72,6 @@ export function RecordingDetailPage(): React.JSX.Element {
       window.clearInterval(timer)
     }
   }, [recording?.status, id])
-
-  const openDetail = async (exchangeId: string): Promise<void> => {
-    if (expanded === exchangeId) {
-      setExpanded(null)
-      setDetail(null)
-      return
-    }
-    setExpanded(exchangeId)
-    setDetail(null)
-    setDetailLoading(true)
-    try {
-      const response = await apiRequest<{ exchange: ExchangeDetail }>(
-        `/api/exchanges/${exchangeId}`,
-        'GET',
-        undefined,
-      )
-      setDetail(response.exchange)
-    } catch (detailError) {
-      setError(messageOf(detailError))
-    } finally {
-      setDetailLoading(false)
-    }
-  }
 
   const toggle = (exchangeId: string): void => {
     setSelected((current) => {
@@ -295,72 +226,7 @@ export function RecordingDetailPage(): React.JSX.Element {
               onChange={setSelected}
             />
           </div>
-          <table className="table">
-            <thead>
-              <tr>
-                <th style={{ width: 36 }} />
-                <th style={{ width: 48 }}>#</th>
-                <th>请求</th>
-                <th>类型</th>
-                <th>状态</th>
-                <th className="num">大小</th>
-                <th className="num">耗时</th>
-              </tr>
-            </thead>
-            <tbody>
-              {exchanges.map((exchange) => (
-                <Fragment key={exchange.id}>
-                  <tr
-                    className={`clickable${expanded === exchange.id ? ' selected' : ''}`}
-                    onClick={() => void openDetail(exchange.id)}
-                  >
-                    <td onClick={(event) => event.stopPropagation()}>
-                      <input
-                        type="checkbox"
-                        checked={selected.has(exchange.id)}
-                        onChange={() => toggle(exchange.id)}
-                      />
-                    </td>
-                    <td className="mono muted">{exchange.seq}</td>
-                    <td>
-                      <div className="row">
-                        <MethodBadge method={exchange.method} />
-                        <span className="mono" title={exchange.url}>
-                          {shortPath(exchange.url)}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="small muted">{exchange.type}</td>
-                    <td className="mono">{exchange.status ?? '—'}</td>
-                    <td className="num">{formatBytes(exchange.responseBodySize)}</td>
-                    <td className="num">{exchange.durationMs === null ? '—' : `${exchange.durationMs} ms`}</td>
-                  </tr>
-                  {expanded === exchange.id ? (
-                    <tr key={`${exchange.id}-detail`}>
-                      <td colSpan={7} style={{ padding: 0 }}>
-                        <div className="exchange-detail">
-                          {detailLoading || detail === null ? (
-                            <div className="muted small">加载请求详情…</div>
-                          ) : (
-                            <div className="two-col">
-                              <div className="stack-sm">
-                                <HeadersPanel title="请求头" headers={detail.requestHeaders} />
-                                <BodyPanel body={detail.requestBody} label="请求体" />
-                              </div>
-                              <div className="stack-sm">
-                                <HeadersPanel title="响应头" headers={detail.responseHeaders} />
-                                <BodyPanel body={detail.responseBody} label="响应体" />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ) : null}
-                </Fragment>
-              ))}
-            </tbody>
-          </table>
+          <RecordingExchangesTable key={id} exchanges={exchanges} selected={selected} onToggle={toggle} />
         </div>
       )}
 
