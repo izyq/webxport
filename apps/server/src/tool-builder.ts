@@ -87,6 +87,7 @@ export interface BuiltToolSpec {
   readonly spec: ToolSpec
   readonly warnings: readonly string[]
   readonly envVars: readonly AutoEnvVar[]
+  readonly envByHeader: ReadonlyMap<string, string>
   readonly suggestions: readonly BindingSuggestion[]
 }
 
@@ -446,6 +447,7 @@ export function buildToolSpec(environmentId: string, exchanges: readonly Exchang
     spec,
     warnings,
     envVars: [...envValues.entries()].map(([name, value]) => ({ name, value })),
+    envByHeader,
     suggestions,
   }
 }

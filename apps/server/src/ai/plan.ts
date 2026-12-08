@@ -192,7 +192,7 @@ const SYSTEM_PROMPT = `你是一个 API 工作流分析器。用户会给你一�
 - tool.slug 是工具标识，必填。根据录制体现的业务动作和对象命名，用下划线连接小写英文单词，最多 128 个字符。例如「导出销售订单」用 export_sales_orders。
 - 参数是用户在不同调用中会变化的值：查询条件、日期、分页、业务 ID 等。固定的枚举和系统常量不要做成参数。
 - 后续步骤使用的响应字段要写进 extract；JSONPath 使用 jsonpath-plus 语法。
-- Authorization、Cookie 等凭证头不要作为参数，放进 envBindings；摘要中包含它们的真实值，系统会用录制值自动创建环境变量，你不要输出凭证值。
+- Authorization、Cookie 等凭证头放进 envBindings。suggestedEnvName 优先引用摘要里已有的对应环境变量名。系统会复用已有变量，并为缺少绑定的凭证头创建变量。请勿将凭证头作为参数或输出凭证值。
 - path 约定：query 用参数名，必要时用“参数名.子路径”；body 用 a.b[0].c 形式；header 用请求头名称；path 用 URL 里需要替换的字面量。
 - 输出优先裁剪成 AI 可读的 JSON；导出文件用 artifact。
 - 工具描述用中文，参数名用英文。`

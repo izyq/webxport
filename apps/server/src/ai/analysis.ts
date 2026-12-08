@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
   applyBindingSuggestion,
-  isSensitiveHeader,
   parsePathText,
   parseToolSpec,
   setDecodedAtPath,
@@ -45,6 +44,7 @@ import {
 } from '../tool-builder.js'
 import { deriveSlug, uniqueSlug } from '../tool-slug.js'
 import { aiChat, parseAiJson } from './client.js'
+import { credentialTemplate, loadEnvValues, reuseRecordedEnvVars } from './credential-bindings.js'
 import { buildAnalysisDigest, type AnalysisDigest } from './digest.js'
 import {
   analysisToolSlugSchema,
@@ -245,7 +245,6 @@ function loadRecording(
   environment: EnvironmentRow
   rows: ExchangeRow[]
   inputs: ExchangeInput[]
-  envVarNames: string[]
 } {
   const recording = one<RecordingRow>(
     deps.db,
@@ -275,17 +274,11 @@ function loadRecording(
     }
   }
   if (rows.length === 0) throw badRequest('这次录制没有可分析的 XHR/Fetch 请求')
-  const envVars = many<EnvVarRow>(
-    deps.db,
-    'SELECT name FROM env_vars WHERE environment_id = @id ORDER BY name',
-    { id: environment.id },
-  )
   return {
     recording,
     environment,
     rows,
     inputs: rows.map((row) => exchangeRowToInput(deps.blobs, row)),
-    envVarNames: envVars.map((row) => row.name),
   }
 }
 
@@ -310,27 +303,18 @@ function normalizedEnvName(binding: EnvBinding): string {
 function collectEnvBindings(
   plan: AnalysisPlan,
   digest: AnalysisDigest,
-): Map<string, EnvBinding> {
-  const raw = new Map<string, EnvBinding>()
+  recorded: ReadonlyMap<string, string>,
+  envVarNames: readonly string[],
+): Map<string, string> {
+  const bindings = new Map(recorded)
+  const used = new Set(recorded.values())
   for (const binding of plan.envBindings) {
-    raw.set(binding.header.toLowerCase(), binding)
-  }
-  for (const exchange of digest.exchanges) {
-    for (const [name] of exchange.requestHeaders) {
-      if (!isSensitiveHeader(name)) continue
-      const lower = name.toLowerCase()
-      if (!raw.has(lower)) {
-        raw.set(lower, {
-          header: lower,
-          suggestedEnvName: envNameForHeader(name),
-        })
-      }
-    }
-  }
-  const used = new Set<string>()
-  const bindings = new Map<string, EnvBinding>()
-  for (const [header, binding] of raw) {
-    const base = normalizedEnvName(binding)
+    const header = binding.header.toLowerCase()
+    if (bindings.has(header) || lastHeaderValue(digest, header) === null) continue
+    const canonical = envNameForHeader(header)
+    const suggested = normalizedEnvName(binding)
+    const base = envVarNames.find((name) => name.toUpperCase() === canonical) ??
+      (envVarNames.includes(suggested) ? suggested : canonical)
     let candidate = base
     let index = 2
     while (used.has(candidate)) {
@@ -338,16 +322,7 @@ function collectEnvBindings(
       index += 1
     }
     used.add(candidate)
-    const rawValue = lastHeaderValue(digest, header)
-    const detected = rawValue === null ? null : splitCredentialValue(header, rawValue)
-    bindings.set(header, {
-      ...binding,
-      suggestedEnvName: candidate,
-      prefix:
-        detected !== null && detected.prefix !== ''
-          ? detected.prefix
-          : (binding.prefix ?? ''),
-    })
+    bindings.set(header, candidate)
   }
   return bindings
 }
@@ -370,6 +345,7 @@ function generateQuestions(
   plan: AnalysisPlan,
   digest: AnalysisDigest,
   envVarNames: readonly string[],
+  recorded: ReadonlyMap<string, string>,
 ): AnalysisQuestion[] {
   const questions: AnalysisQuestion[] = []
   const candidates = flattenCandidates(plan)
@@ -388,27 +364,27 @@ function generateQuestions(
     })
   }
 
-  const bindings = collectEnvBindings(plan, digest)
-  for (const binding of bindings.values()) {
+  const bindings = collectEnvBindings(plan, digest, recorded, envVarNames)
+  for (const [header, name] of bindings) {
     const options: AnalysisQuestionOption[] = envVarNames.map((name) => ({
       id: name,
       label: name,
     }))
-    if (!envVarNames.includes(binding.suggestedEnvName)) {
+    if (!envVarNames.includes(name)) {
       options.push({
-        id: binding.suggestedEnvName,
-        label: `${binding.suggestedEnvName}（自动创建）`,
+        id: name,
+        label: `${name}（自动创建）`,
         detail: '应用时用录制里的凭证值创建这个变量',
       })
     }
     options.push({ id: 'skip', label: '暂不绑定' })
     questions.push({
-      id: `env:${binding.header.toLowerCase()}`,
+      id: `env:${header}`,
       kind: 'single_select',
-      title: `请求头 ${binding.header} 绑定哪个环境变量？`,
-      description: `所有步骤会使用 ${binding.prefix ?? ''}{{ env.NAME }}；选择新变量时会用录制值自动创建，之后可在环境页更新。`,
+      title: `请求头 ${header} 绑定哪个环境变量？`,
+      description: '含有此请求头的步骤会引用所选变量。选择新变量时会用录制值自动创建，之后可在环境页更新。',
       options,
-      default: binding.suggestedEnvName,
+      default: name,
     })
   }
 
@@ -665,11 +641,10 @@ function applyExtracts(
 
 function applyEnvAnswers(
   spec: MutableSpec,
-  plan: AnalysisPlan,
-  bindings: Map<string, EnvBinding>,
+  digest: AnalysisDigest,
   questions: readonly AnalysisQuestion[],
   answers: Record<string, JsonValue>,
-  envVarNames: readonly string[],
+  envValues: ReadonlyMap<string, string>,
   warnings: string[],
 ): void {
   for (const question of questions) {
@@ -677,10 +652,6 @@ function applyEnvAnswers(
     const header = question.id.slice('env:'.length)
     const answer = answers[question.id]
     if (typeof answer !== 'string' || answer === '') continue
-    const binding =
-      bindings.get(header) ??
-      plan.envBindings.find((item) => item.header.toLowerCase() === header)
-    const displayHeader = binding?.header ?? header
     if (answer === 'skip') {
       for (const step of spec.steps) {
         if (step.kind !== 'http') continue
@@ -694,27 +665,26 @@ function applyEnvAnswers(
       warnings.push(`环境变量名 ${answer} 不合法，跳过 ${header}`)
       continue
     }
-    if (!envVarNames.includes(answer)) {
+    if (!envValues.has(answer)) {
       warnings.push(`环境变量 ${answer} 尚未创建，发布前需要补上`)
     }
-    const template = `${binding?.prefix ?? ''}{{ env.${answer} }}`
+    const recorded = lastHeaderValue(digest, header)
+    const recordedPrefix = recorded === null ? '' : splitCredentialValue(header, recorded).prefix
+    const value = envValues.get(answer)
     for (const step of spec.steps) {
       if (step.kind !== 'http') continue
-      const index = step.request.headers.findIndex(
-        ([name]) => name.toLowerCase() === header,
-      )
-      if (index >= 0) {
-        const originalName = step.request.headers[index]?.[0] ?? displayHeader
-        step.request.headers[index] = [originalName, template]
-      } else {
-        step.request.headers.push([displayHeader, template])
-      }
+      step.request.headers = step.request.headers.map(([name, original]) => {
+        if (name.toLowerCase() !== header || original.trim() === '') return [name, original]
+        const templated = /^(.*)\{\{ env\.[A-Za-z_][A-Za-z0-9_]* \}\}$/.exec(original)
+        const prefix = templated?.[1] || recordedPrefix
+        return [name, credentialTemplate(header, prefix, answer, value)]
+      })
     }
   }
 }
 
 interface EnvCreationResult {
-  readonly names: readonly string[]
+  readonly values: readonly EnvVarValue[]
   readonly warnings: readonly string[]
 }
 
@@ -759,7 +729,7 @@ function ensureAnswerEnvVars(
     upsertEnvVars(deps.db, deps.config.masterKey, environmentId, values)
     warnings.push(`已根据录制创建环境变量：${created.join('、')}`)
   }
-  return { names: created, warnings }
+  return { values, warnings }
 }
 
 function applyOutput(
@@ -807,7 +777,7 @@ function applyAnswersToSpec(
   digest: AnalysisDigest,
   questions: readonly AnalysisQuestion[],
   answers: Record<string, JsonValue>,
-  envVarNames: readonly string[],
+  envValues: ReadonlyMap<string, string>,
 ): AppliedAnalysis {
   const spec = JSON.parse(JSON.stringify(baseSpec)) as MutableSpec
   const warnings: string[] = []
@@ -830,8 +800,7 @@ function applyAnswersToSpec(
     addInput(spec, name, entry.candidate.type, entry.candidate.description)
   }
   applyExtracts(spec, plan, warnings)
-  const bindings = collectEnvBindings(plan, digest)
-  applyEnvAnswers(spec, plan, bindings, questions, answers, envVarNames, warnings)
+  applyEnvAnswers(spec, digest, questions, answers, envValues, warnings)
   applyOutput(spec, plan, answers, warnings)
 
   let valid = true
@@ -1074,18 +1043,17 @@ export async function analyzeRecording(
   const credentials = requireAiCredentials(deps.db, deps.config)
 
   const { digest } = buildAnalysisDigest(deps.db, deps.blobs, loaded.recording, loaded.rows)
-  const built = buildToolSpec(loaded.environment.id, loaded.inputs)
+  const recorded = buildToolSpec(loaded.environment.id, loaded.inputs)
+  const { built, autoEnvVars } = deps.db.transaction(() => {
+    const current = loadEnvValues(deps, loaded.environment.id)
+    const built = reuseRecordedEnvVars(recorded, current)
+    const autoEnvVars = upsertEnvVars(deps.db, deps.config.masterKey, loaded.environment.id, built.envVars)
+    return { built, autoEnvVars }
+  }).immediate()
   const autoWarnings: string[] = []
-  const autoEnvVars = upsertEnvVars(
-    deps.db,
-    deps.config.masterKey,
-    loaded.environment.id,
-    built.envVars,
-  )
   if (autoEnvVars.length > 0) {
-    autoWarnings.push(`已根据录制创建/更新环境变量：${autoEnvVars.join('、')}`)
+    autoWarnings.push(`已根据录制创建环境变量：${autoEnvVars.join('、')}`)
   }
-  const envVarNames = [...new Set([...loaded.envVarNames, ...autoEnvVars])]
   const baseSpec = applyAutomaticBindings(built, autoWarnings)
   const sessionId = randomUUID()
   const now = Date.now()
@@ -1135,7 +1103,12 @@ export async function analyzeRecording(
       )
       plan = parsePlan(parseAiJson(rawText), loaded.rows.length)
     }
-    const questions = generateQuestions(plan, digest, envVarNames)
+    const envVarNames = many<Pick<EnvVarRow, 'name'>>(
+      deps.db,
+      'SELECT name FROM env_vars WHERE environment_id = @id ORDER BY name',
+      { id: loaded.environment.id },
+    ).map((row) => row.name)
+    const questions = generateQuestions(plan, digest, envVarNames, built.envByHeader)
     run(
       deps.db,
       `UPDATE analysis_sessions SET status = 'ready', plan = @plan, questions = @questions, updated_at = @updatedAt WHERE id = @id`,
@@ -1176,12 +1149,7 @@ export function applyAnalysisAnswers(
     { id: session.environment_id },
   )
   if (environment === undefined) throw notFound('分析绑定的环境不存在')
-  const envVars = many<EnvVarRow>(
-    deps.db,
-    'SELECT name FROM env_vars WHERE environment_id = @id ORDER BY name',
-    { id: environment.id },
-  )
-  const envVarNames = envVars.map((row) => row.name)
+  const envValues = loadEnvValues(deps, environment.id)
   let digestValue: AnalysisDigest | null = null
   try {
     digestValue = JSON.parse(
@@ -1208,15 +1176,16 @@ export function applyAnalysisAnswers(
     digestValue,
     questions,
     answers,
-    envVarNames,
+    [...envValues.keys()],
   )
+  for (const { name, value } of envCreation.values) envValues.set(name, value)
   const applied = applyAnswersToSpec(
     baseSpec,
     plan,
     digestValue,
     questions,
     answers,
-    [...new Set([...envVarNames, ...envCreation.names])],
+    envValues,
   )
   const existingWarnings = parseJson<string[]>(session.warnings, []).filter(
     (warning) =>
