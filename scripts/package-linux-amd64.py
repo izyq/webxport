@@ -53,14 +53,17 @@ LINUX_README = '''WebXport · Linux amd64 离线版
 目标环境为 UOS Desktop 20 Professional，x86_64，glibc 2.28，内核 4.19。
 包内包含桌面录制器、控制台、Node.js 和 SQLite 扩展。目标机解压后即可使用。
 
-1. 解压整个 tar.gz，在解压目录执行 ./start-server.sh，保持终端开启。
-2. 在另一个终端执行 ./start-recorder.sh，首次连接填写 http://127.0.0.1:8787。
-3. 首次启动日志会显示管理员账号和初始密码。登录后可在控制台左下角配对录制器。
-4. 在服务终端按 Ctrl+C 可停止服务。默认数据目录为 ~/.local/share/webxport/server。
+1. 解压整个 tar.gz，在解压目录执行 ./start.sh（或 ./start-recorder.sh），会自动启动本地服务并打开控制台，无需启动两个脚本或手动填写服务器地址。
+2. 首次启动会自动创建管理员账号，登录页会显示账号与初始密码并支持一键填入；登录后可在「账号设置」中修改密码。
+3. 登录后可在控制台左下角配对录制器。关闭窗口后会自动停止内置本地服务。
+4. 默认数据与服务日志目录为 ~/.local/share/webxport/server。
 
-已有局域网 WebXport 服务时，可直接运行录制器并填写服务地址。
+可选用法：
+- 仅启动独立服务端（如供局域网使用）：执行 ./start-server.sh。
+- 连接已有或局域网服务：在登录页点击「切换服务器地址」，或通过菜单「服务器设置…」修改。
+
 录制器依赖 UOS 桌面的 GTK、NSS、X11/Wayland、GBM 和 ALSA 等运行库。
-运行 ./start-recorder.sh --check 可检查缺失的直接依赖，必要时请用同版本 UOS 离线介质补齐。
+运行 ./start.sh --check 可检查缺失的直接依赖，必要时请用同版本 UOS 离线介质补齐。
 如果系统的 Chromium 沙箱策略阻止启动，请让管理员配置用户命名空间或在 root 拥有的安装目录
 中为 desktop/chrome-sandbox 设置 owner=root:root 和权限 4755。
 需要 AI 分析时，可在设置中配置本机或内网模型服务。
@@ -167,7 +170,11 @@ def build_release(work, release, cache, version):
                 shutil.copyfileobj(origin, file)
     (server / 'node').chmod(0o755)
 
-    for name, content in (('start-server.sh', START_SERVER), ('start-recorder.sh', START_RECORDER)):
+    for name, content in (
+        ('start.sh', START_RECORDER),
+        ('start-server.sh', START_SERVER),
+        ('start-recorder.sh', START_RECORDER),
+    ):
         path = release / name
         path.write_text(content, encoding='utf-8', newline='\n')
         path.chmod(0o755)

@@ -34,12 +34,14 @@ exit /b %status%
 
 WINDOWS_README = r'''WebXport · Windows x64 免安装版
 
-1. 解压整个压缩包，双击 Start-Local-Server.cmd，保持服务窗口开启。
-2. 双击 WebXport.exe，首次连接时填写 http://127.0.0.1:8787。
-3. 管理员邮箱和初始密码显示在首次启动的服务窗口中。登录后可在控制台左下角配对录制器。
-4. 在服务窗口按 Ctrl+C 可停止服务。数据默认保存在 %LOCALAPPDATA%\WebXport\Server。
+1. 解压整个压缩包，直接双击 WebXport.exe 即可自动启动本地服务并打开控制台，无需再手动启动第二个脚本或填写服务器地址。
+2. 首次启动会自动创建管理员账号，登录页会显示账号与初始密码并支持一键填入；登录后可在「账号设置」中修改密码。
+3. 登录后可在控制台左下角配对录制器。关闭 WebXport.exe 时会自动停止内置本地服务。
+4. 数据与服务日志默认保存在 %LOCALAPPDATA%\WebXport\Server。
 
-如果已有 WebXport 服务，直接打开 WebXport.exe 并填写现有服务地址即可。
+可选用法：
+- 仅启动独立服务端（如供局域网使用）：双击 Start-Local-Server.cmd。
+- 连接已有或局域网服务：在登录页点击「切换服务器地址」，或通过菜单「服务器设置…」修改。
 '''
 
 

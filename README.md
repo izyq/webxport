@@ -139,7 +139,7 @@ python3 scripts/package-win-x64.py
 
 在 Windows 构建机上也可以用 `py -3 scripts/package-win-x64.py`。默认输出 `dist/WebXport-<版本>-win-x64.zip`，可用 `--output` 指定其他路径。运行时下载缓存在 `dist/.win-x64-cache/`，每次使用前都会验证 SHA-256。
 
-ZIP 包含桌面录制器、本地服务端和控制台。解压后运行 `Start-Local-Server.cmd`，再打开 `WebXport.exe` 并连接 `http://127.0.0.1:8787`。使用已有服务时，可以直接打开 `WebXport.exe` 配置服务地址。
+ZIP 包含桌面录制器、本地服务端和控制台。解压后直接双击 `WebXport.exe` 即可自动启动本地服务并打开控制台，首次启动会在登录页展示生成的管理员账号和密码（登录后可在「账号设置」修改密码）。如仅需单独启动服务端或连接已有服务，可运行 `Start-Local-Server.cmd` 或通过「切换服务器地址」/菜单「服务器设置…」配置。
 
 ### 打包 Linux amd64 离线版（UOS 20）
 
@@ -152,7 +152,7 @@ python3 scripts/package-linux-amd64.py
 
 产物为 `dist/WebXport-<版本>-linux-amd64-uos20-offline.tar.gz` 和对应的 SHA-256 文件。SQLite 扩展缓存在 `dist/.linux-amd64-cache/sqlite/`。脚本按 `better-sqlite3` 版本、Node ABI 和 Linux 兼容性基线查找缓存，校验通过后直接复用。首次没有匹配缓存时，构建机使用 Docker 编译一次。可复制缓存目录到其他构建机，并用 `--cache-dir` 指定它。`--output` 可指定压缩包路径。
 
-把压缩包传到 UOS 后完整解压，执行 `./start-server.sh`，再执行 `./start-recorder.sh` 并连接 `http://127.0.0.1:8787`。目标机使用包内运行时和 UOS 自带的桌面运行库，启动无需联网。
+把压缩包传到 UOS 后完整解压，执行 `./start.sh` 即可自动启动本地服务并打开控制台；`./start-server.sh` 仅用于单独运行服务端。目标机使用包内运行时和 UOS 自带的桌面运行库，启动无需联网。
 
 ## 环境变量 API
 
