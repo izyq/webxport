@@ -2,7 +2,6 @@
 """Build the portable Windows x64 release from the current workspace."""
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -13,13 +12,13 @@ import tempfile
 import zipfile
 
 
-ROOT = Path(__file__).resolve().parents[1]
-RECORDER = ROOT / 'apps/recorder'
-SERVER = ROOT / 'apps/server'
-CORE = ROOT / 'packages/core'
+from package_common import (
+    ROOT, NODE_MODULE_ABI, NODE_VERSION, build_recorder, build_server, copy_archive_member,
+    download, download_electron, fetch, install_server_dependencies, read_json,
+)
+
+
 RUNTIME_CACHE = ROOT / 'dist/.win-x64-cache'
-NODE_VERSION = '24.20.0'
-NODE_MODULE_ABI = '137'  # Node.js 24 native module ABI
 
 START_SERVER = r'''@echo off
 setlocal
@@ -44,65 +43,9 @@ WINDOWS_README = r'''WebXport · Windows x64 免安装版
 '''
 
 
-def run(*args, cwd=ROOT, capture=False):
-    command = [str(arg) for arg in args]
-    result = subprocess.run(
-        command, cwd=cwd, check=True, text=True, stdout=subprocess.PIPE if capture else None,
-    )
-    return result.stdout
-
-
-def read_json(file):
-    return json.loads(file.read_text(encoding='utf-8'))
-
-
-def write_package(directory, **fields):
-    (directory / 'package.json').write_text(json.dumps(fields, indent=2) + '\n', encoding='utf-8')
-
-
-def installed_manifest(name, cwd):
-    location = run('node', '-p', f"require.resolve('{name}/package.json')", cwd=cwd, capture=True)
-    return Path(location.strip())
-
-
-def fetch(url, output=None):
-    args = ['curl', '--fail', '--location', '--silent', '--show-error', '--retry', '2', '--connect-timeout', '20']
-    if output is not None:
-        args.extend(('--output', output))
-    return run(*args, url, capture=output is None)
-
-
-def sha256(file):
-    digest = hashlib.sha256()
-    with file.open('rb') as source:
-        for block in iter(lambda: source.read(1024 * 1024), b''):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-def download(url, cache, name, expected):
-    output = cache / name
-    if output.is_file() and sha256(output) == expected:
-        return output
-    with tempfile.TemporaryDirectory(dir=cache, prefix='.download-') as directory:
-        temporary = Path(directory) / name
-        fetch(url, temporary)
-        if sha256(temporary) != expected:
-            raise RuntimeError(f'SHA-256 校验失败：{name}')
-        temporary.replace(output)
-    return output
-
-
 def download_runtimes(sqlite_version):
     RUNTIME_CACHE.mkdir(parents=True, exist_ok=True)
-    electron_manifest = installed_manifest('electron', RECORDER)
-    electron_version = read_json(electron_manifest)['version']
-    electron_name = f'electron-v{electron_version}-win32-x64.zip'
-    electron_checksums = read_json(electron_manifest.with_name('checksums.json'))
-    electron_zip = download(
-        f'https://github.com/electron/electron/releases/download/v{electron_version}/{electron_name}',
-        RUNTIME_CACHE, electron_name, electron_checksums[electron_name],
-    )
+    electron_zip = download_electron(RUNTIME_CACHE, 'win32-x64')
 
     node_base = f'https://nodejs.org/dist/v{NODE_VERSION}'
     node_name = f'node-v{NODE_VERSION}-win-x64.zip'
@@ -122,40 +65,6 @@ def download_runtimes(sqlite_version):
     return electron_zip, node_zip, sqlite_tar
 
 
-def install_server_dependencies(work):
-    workspace = work / 'workspace'
-    workspace.mkdir()
-    for name in ('package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml'):
-        shutil.copyfile(ROOT / name, workspace / name)
-    for package in (SERVER, CORE):
-        destination = workspace / package.relative_to(ROOT)
-        destination.mkdir(parents=True)
-        shutil.copyfile(package / 'package.json', destination / 'package.json')
-    run(
-        'pnpm', 'install', '--frozen-lockfile', '--prod', '--ignore-scripts', '--config.node-linker=hoisted',
-        cwd=workspace,
-    )
-    return workspace / 'node_modules'
-
-
-def compile_sources(package, destination):
-    source = (package / 'src').as_posix()
-    run(
-        'pnpm', 'exec', 'esbuild', f'{source}/**/*.ts', f'--outbase={source}', f'--outdir={destination.as_posix()}',
-        '--platform=node', '--format=esm', f'--target=node{NODE_VERSION}', '--log-level=warning', cwd=RECORDER,
-    )
-    for asset in (package / 'src').rglob('*'):
-        if asset.is_file() and asset.suffix != '.ts':
-            target = destination / asset.relative_to(package / 'src')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(asset, target)
-
-
-def copy_archive_member(archive, member, destination):
-    with archive.open(member) as source, destination.open('wb') as target:
-        shutil.copyfileobj(source, target)
-
-
 def build_release(work, release, version):
     print('安装服务端锁定依赖…', flush=True)
     modules = install_server_dependencies(work)
@@ -169,43 +78,19 @@ def build_release(work, release, version):
     wer = release / 'electron_wer.dll'
     if wer.exists():
         wer.rename(release / 'WebXport_wer.dll')
-    app = release / 'resources/app'
-    (app.parent / 'default_app.asar').unlink(missing_ok=True)
-    app.mkdir()
-    write_package(
-        app, name='webxport-recorder', productName='WebXport', version=version, main='dist/main.cjs', private=True,
-    )
-    run('node', RECORDER / 'build.mjs', app / 'dist')
+    build_recorder(release, version)
 
     server = release / 'server'
-    target_modules = server / 'node_modules'
-    server.mkdir()
-    write_package(server, name='@webxport/server', version=version, type='module', private=True)
+    sqlite_binary = build_server(server, modules, version)
     with zipfile.ZipFile(node_zip) as runtime:
         prefix = f'node-v{NODE_VERSION}-win-x64'
         copy_archive_member(runtime, f'{prefix}/node.exe', server / 'node.exe')
         copy_archive_member(runtime, f'{prefix}/LICENSE', server / 'LICENSE.node.txt')
 
-    # 服务端发布为 JavaScript。tsx 及其宿主平台依赖只用于开发。
-    dev_tools = ('.bin', 'tsx', 'esbuild', '@esbuild', 'fsevents')
-    shutil.copytree(modules, target_modules, symlinks=True, ignore=shutil.ignore_patterns(*dev_tools))
-    sqlite_binary = target_modules / 'better-sqlite3/build/Release/better_sqlite3.node'
     sqlite_binary.parent.mkdir(parents=True, exist_ok=True)
     with tarfile.open(sqlite_tar, 'r:gz') as archive:
         with archive.extractfile('build/Release/better_sqlite3.node') as source, sqlite_binary.open('wb') as target:
             shutil.copyfileobj(source, target)
-
-    core = target_modules / '@webxport/core'
-    core.mkdir(parents=True)
-    core_manifest = read_json(CORE / 'package.json')
-    core_exports = {key: value.removesuffix('.ts') + '.js' for key, value in core_manifest['exports'].items()}
-    write_package(
-        core, name=core_manifest['name'], version=core_manifest['version'], type='module',
-        exports=core_exports, private=True,
-    )
-    compile_sources(CORE, core / 'src')
-    compile_sources(SERVER, server / 'src')
-    run('pnpm', '--filter', '@webxport/web', 'run', 'build', '--outDir', server / 'web', '--emptyOutDir')
 
     (release / 'Start-Local-Server.cmd').write_bytes(START_SERVER.replace('\n', '\r\n').encode('ascii'))
     (release / '使用说明.txt').write_bytes(WINDOWS_README.replace('\n', '\r\n').encode('utf-8-sig'))

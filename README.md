@@ -141,6 +141,19 @@ python3 scripts/package-win-x64.py
 
 ZIP 包含桌面录制器、本地服务端和控制台。解压后运行 `Start-Local-Server.cmd`，再打开 `WebXport.exe` 并连接 `http://127.0.0.1:8787`。使用已有服务时，可以直接打开 `WebXport.exe` 配置服务地址。
 
+### 打包 Linux amd64 离线版（UOS 20）
+
+在 macOS 或 Linux 构建机安装 Node.js、pnpm、Python 3.10+ 和 `curl`，再执行：
+
+```bash
+pnpm install --frozen-lockfile --ignore-scripts
+python3 scripts/package-linux-amd64.py
+```
+
+产物为 `dist/WebXport-<版本>-linux-amd64-uos20-offline.tar.gz` 和对应的 SHA-256 文件。SQLite 扩展缓存在 `dist/.linux-amd64-cache/sqlite/`。脚本按 `better-sqlite3` 版本、Node ABI 和 Linux 兼容性基线查找缓存，校验通过后直接复用。首次没有匹配缓存时，构建机使用 Docker 编译一次。可复制缓存目录到其他构建机，并用 `--cache-dir` 指定它。`--output` 可指定压缩包路径。
+
+把压缩包传到 UOS 后完整解压，执行 `./start-server.sh`，再执行 `./start-recorder.sh` 并连接 `http://127.0.0.1:8787`。目标机使用包内运行时和 UOS 自带的桌面运行库，启动无需联网。
+
 ## 环境变量 API
 
 外部系统可以用带 `env:write` 权限的 API Key 批量刷新令牌，不需要登录控制台：

@@ -7,4 +7,5 @@ data/
 apps/web/dist/
 apps/recorder/dist/
 apps/recorder/dist-test/
+scripts/__pycache__/
 .idea
