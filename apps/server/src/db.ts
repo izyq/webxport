@@ -391,6 +391,16 @@ CREATE TABLE IF NOT EXISTS artifacts (
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS import_records (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  idempotency_key TEXT NOT NULL,
+  request_fingerprint TEXT NOT NULL,
+  result_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(user_id, idempotency_key)
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_hash ON sessions(token_hash);
 CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
 CREATE INDEX IF NOT EXISTS idx_devices_hash ON desktop_devices(token_hash);
@@ -404,8 +414,9 @@ CREATE INDEX IF NOT EXISTS idx_runs_user ON runs(user_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_run_steps_run ON run_steps(run_id, seq);
 CREATE INDEX IF NOT EXISTS idx_analysis_recording ON analysis_sessions(recording_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_analysis_user ON analysis_sessions(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_import_records_user ON import_records(user_id, created_at);
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 `
 
 /** 判断 SQLite 唯一约束错误是否命中指定字段，用于把并发冲突转成可读的 409。 */

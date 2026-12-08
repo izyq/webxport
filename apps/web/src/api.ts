@@ -36,6 +36,21 @@ async function parsePayload(response: Response): Promise<unknown> {
   }
 }
 
+/** 统一解析错误响应；401 时通知应用回到登录页。 */
+function throwResponseError(pathname: string, response: Response, payload: unknown): never {
+  const parsed = toErrorPayload(payload).error
+  const message =
+    typeof parsed?.message === 'string' ? parsed.message : `请求失败（HTTP ${response.status}）`
+  const code = typeof parsed?.code === 'string' ? parsed.code : 'REQUEST_FAILED'
+  const issues = Array.isArray(parsed?.issues)
+    ? parsed.issues.filter((issue): issue is string => typeof issue === 'string')
+    : null
+  if (response.status === 401 && pathname !== '/api/auth/login') {
+    window.dispatchEvent(new Event('webxport:unauthorized'))
+  }
+  throw new ApiError(response.status, code, message, issues)
+}
+
 /** 统一 API 调用；401 时通知应用回到登录页。 */
 export async function apiRequest<T>(pathname: string, method: string, body: unknown): Promise<T> {
   const response = await fetch(pathname, {
@@ -45,20 +60,38 @@ export async function apiRequest<T>(pathname: string, method: string, body: unkn
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const payload = await parsePayload(response)
-  if (!response.ok) {
-    const parsed = toErrorPayload(payload).error
-    const message =
-      typeof parsed?.message === 'string' ? parsed.message : `请求失败（HTTP ${response.status}）`
-    const code = typeof parsed?.code === 'string' ? parsed.code : 'REQUEST_FAILED'
-    const issues = Array.isArray(parsed?.issues)
-      ? parsed.issues.filter((issue): issue is string => typeof issue === 'string')
-      : null
-    if (response.status === 401 && pathname !== '/api/auth/login') {
-      window.dispatchEvent(new Event('webxport:unauthorized'))
-    }
-    throw new ApiError(response.status, code, message, issues)
-  }
+  if (!response.ok) throwResponseError(pathname, response, payload)
   return payload as T
+}
+
+/** 下载工具包；错误响应仍按 JSON 解析，成功响应按附件保存到本地。 */
+export async function downloadToolBundle(
+  environmentId: string,
+  toolIds: readonly string[],
+): Promise<void> {
+  const pathname = '/api/tool-bundles/export'
+  const response = await fetch(pathname, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ environmentId, toolIds }),
+  })
+  if (!response.ok) throwResponseError(pathname, response, await parsePayload(response))
+  const disposition = response.headers.get('content-disposition') ?? ''
+  const match = /filename="([^"]+\.webxport\.json)"$/.exec(disposition)
+  if (match === null || match[1] === undefined) {
+    throw new ApiError(500, 'EXPORT_FILENAME_MISSING', '导出响应缺少安全的文件名', null)
+  }
+  const url = URL.createObjectURL(await response.blob())
+  try {
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = match[1]
+    anchor.rel = 'noopener'
+    anchor.click()
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }
 
 export function messageOf(error: unknown): string {

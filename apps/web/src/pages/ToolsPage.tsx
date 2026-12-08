@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { apiRequest, formatTime, messageOf } from '../api'
+import { ToolBundleExportModal } from '../components/ToolBundleExportModal'
+import { ToolBundleImportModal } from '../components/ToolBundleImportModal'
 import { EmptyState, Field, Modal, Notice, PageHeader, Spinner, StatusChip } from '../components/ui'
 import type { Environment, ToolSummary } from '../types'
 
@@ -8,9 +10,13 @@ export function ToolsPage(): React.JSX.Element {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const filterEnvironmentId = searchParams.get('environmentId') ?? ''
+  const bundleMode = searchParams.get('bundle')
   const [tools, setTools] = useState<ToolSummary[] | null>(null)
   const [environments, setEnvironments] = useState<Environment[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [bundleNotice, setBundleNotice] = useState<string | null>(null)
+  const [exportOpen, setExportOpen] = useState(false)
+  const [importOpen, setImportOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -22,24 +28,54 @@ export function ToolsPage(): React.JSX.Element {
     ? tools
     : (tools?.filter((tool) => tool.environmentId === filterEnvironmentId) ?? null)
 
-  useEffect(() => {
-    const load = async (): Promise<void> => {
-      try {
-        const [toolsResponse, envResponse] = await Promise.all([
-          apiRequest<{ tools: ToolSummary[] }>('/api/tools', 'GET', undefined),
-          apiRequest<{ environments: Environment[] }>('/api/environments', 'GET', undefined),
-        ])
-        setTools(toolsResponse.tools)
-        setEnvironments(envResponse.environments)
-        if (envResponse.environments.length === 1 && envResponse.environments[0] !== undefined) {
-          setEnvironmentId(envResponse.environments[0].id)
-        }
-      } catch (loadError) {
-        setError(messageOf(loadError))
+  const loadData = async (): Promise<void> => {
+    try {
+      const [toolsResponse, envResponse] = await Promise.all([
+        apiRequest<{ tools: ToolSummary[] }>('/api/tools', 'GET', undefined),
+        apiRequest<{ environments: Environment[] }>('/api/environments', 'GET', undefined),
+      ])
+      setTools(toolsResponse.tools)
+      setEnvironments(envResponse.environments)
+      if (envResponse.environments.length === 1 && envResponse.environments[0] !== undefined) {
+        setEnvironmentId(envResponse.environments[0].id)
       }
+    } catch (loadError) {
+      setError(messageOf(loadError))
     }
-    void load()
+  }
+
+  useEffect(() => {
+    void loadData()
   }, [])
+
+  useEffect(() => {
+    if (bundleMode === 'export') {
+      setExportOpen(true)
+      setImportOpen(false)
+    } else if (bundleMode === 'import') {
+      setImportOpen(true)
+      setExportOpen(false)
+    }
+  }, [bundleMode])
+
+  const openBundle = (mode: 'export' | 'import'): void => {
+    const next = new URLSearchParams(searchParams)
+    next.set('bundle', mode)
+    setSearchParams(next)
+    setBundleNotice(null)
+    setExportOpen(mode === 'export')
+    setImportOpen(mode === 'import')
+  }
+
+  const closeBundle = (): void => {
+    setExportOpen(false)
+    setImportOpen(false)
+    if (searchParams.has('bundle')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('bundle')
+      setSearchParams(next)
+    }
+  }
 
   const create = async (): Promise<void> => {
     setBusy(true)
@@ -101,6 +137,12 @@ export function ToolsPage(): React.JSX.Element {
                 </select>
               </label>
             )}
+            <button className="btn" type="button" onClick={() => openBundle('export')}>
+              导出工具包
+            </button>
+            <button className="btn" type="button" onClick={() => openBundle('import')}>
+              导入工具包
+            </button>
             <button
               className="btn btn-primary"
               type="button"
@@ -115,6 +157,7 @@ export function ToolsPage(): React.JSX.Element {
         }
       />
       {error === null ? null : <Notice kind="error">{error}</Notice>}
+      {bundleNotice === null ? null : <Notice kind="ok">{bundleNotice}</Notice>}
       {visibleTools === null ? (
         <Spinner />
       ) : visibleTools.length === 0 ? (
@@ -238,6 +281,27 @@ export function ToolsPage(): React.JSX.Element {
             <Notice kind="warn">还没有环境，先去「环境」页创建一个。</Notice>
           ) : null}
         </Modal>
+      ) : null}
+
+      {exportOpen && tools !== null ? (
+        <ToolBundleExportModal
+          environments={environments}
+          tools={tools}
+          initialEnvironmentId={filterEnvironmentId}
+          onClose={closeBundle}
+          onExported={setBundleNotice}
+        />
+      ) : null}
+
+      {importOpen && tools !== null ? (
+        <ToolBundleImportModal
+          environments={environments}
+          initialEnvironmentId={filterEnvironmentId}
+          onClose={closeBundle}
+          onImported={() => {
+            void loadData()
+          }}
+        />
       ) : null}
     </div>
   )

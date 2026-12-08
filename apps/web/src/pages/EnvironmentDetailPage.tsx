@@ -153,6 +153,24 @@ export function EnvironmentDetailPage(): React.JSX.Element {
         subtitle={`${environment.varCount} 个变量`}
         actions={
           <>
+            <button
+              className="btn"
+              type="button"
+              onClick={() =>
+                navigate(`/tools?environmentId=${encodeURIComponent(environment.id)}&bundle=export`)
+              }
+            >
+              导出工具包
+            </button>
+            <button
+              className="btn"
+              type="button"
+              onClick={() =>
+                navigate(`/tools?environmentId=${encodeURIComponent(environment.id)}&bundle=import`)
+              }
+            >
+              导入工具包
+            </button>
             <EnvironmentToolsLink environment={environment} />
             <button className="btn" type="button" onClick={() => void removeEnvironment()}>
               删除环境

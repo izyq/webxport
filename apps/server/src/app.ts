@@ -20,6 +20,7 @@ import { registerRunRoutes } from './routes/run-routes.js'
 import { registerAiRoutes } from './routes/ai-routes.js'
 import { registerAnalysisRoutes } from './routes/analysis-routes.js'
 import { registerBusinessApiRoutes } from './routes/business-api-routes.js'
+import { registerToolBundleRoutes } from './routes/tool-bundle-routes.js'
 import { registerToolRoutes } from './routes/tool-routes.js'
 
 export interface AppHandle {
@@ -72,6 +73,9 @@ function cleanupOldData(db: Db, config: ServerConfig, blobs: BlobStore): void {
     cutoff: now - 24 * 60 * 60 * 1000,
   })
   run(db, 'DELETE FROM sessions WHERE expires_at < @now', { now })
+  run(db, 'DELETE FROM import_records WHERE created_at < @cutoff', {
+    cutoff: now - 30 * 24 * 60 * 60 * 1000,
+  })
 
   // 删除没有任何数据库引用指向的 blob，避免清理后磁盘继续增长
   const referenced = new Set<string>()
@@ -167,6 +171,7 @@ export async function buildApp(config: ServerConfig): Promise<AppHandle> {
   registerEnvironmentRoutes(app, deps)
   registerRecordingRoutes(app, deps)
   registerToolRoutes(app, deps)
+  registerToolBundleRoutes(app, deps)
   registerBusinessApiRoutes(app, deps)
   registerRunRoutes(app, deps)
   registerDesktopRoutes(app, deps)

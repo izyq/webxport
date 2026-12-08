@@ -19,6 +19,7 @@ const RESERVED_ENVIRONMENT_SEGMENTS = new Set([
   'recordings',
   'runs',
   'settings',
+  'tool-bundles',
   'tools',
 ])
 

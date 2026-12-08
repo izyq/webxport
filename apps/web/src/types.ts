@@ -108,6 +108,102 @@ export interface ToolEditorData {
   currentVersion: { id: string; version: number; createdAt: number } | null
 }
 
+export type ToolBundleStatus = 'draft' | 'enabled' | 'disabled'
+export type BundleVariableAction = 'create' | 'keep' | 'override' | 'skip'
+export type BundleToolAction = 'create' | 'copy' | 'skip'
+
+export type ToolBundleTarget =
+  | { mode: 'existing'; environmentId: string }
+  | { mode: 'new'; name: string }
+
+export interface ToolBundleChoices {
+  variables: { name: string; action: BundleVariableAction }[]
+  tools: { slug: string; action: BundleToolAction }[]
+}
+
+export interface ToolBundleTargetPreview {
+  mode: 'existing' | 'new'
+  environmentId: string | null
+  name: string
+  startUrl: string
+  apiSegment: string
+  apiSegmentSource: 'target' | 'bundle' | 'generated'
+  environmentExists: boolean
+  nameConflict: boolean
+}
+
+export interface ToolBundleVariablePreview {
+  name: string
+  action: BundleVariableAction
+  existsInTarget: boolean
+  affectsOtherTools: boolean
+}
+
+export interface ToolBundleToolPreview {
+  index: number
+  sourceSlug: string
+  name: string
+  status: ToolBundleStatus
+  action: BundleToolAction
+  finalSlug: string | null
+  finalApiSegment: string | null
+  apiPath: string | null
+  enabled: boolean
+  hasPublishedSpec: boolean
+  hasDraftSpec: boolean
+  conflicts: { slug: boolean; apiSegment: boolean }
+}
+
+export interface ToolBundleScriptDomainPreview {
+  host: string
+  toolName: string
+  version: 'published' | 'draft'
+  stepId: string
+  phase: 'pre' | 'post'
+}
+
+export interface ToolBundlePreview {
+  previewToken: string
+  target: ToolBundleTargetPreview
+  domains: string[]
+  scriptDomains: ToolBundleScriptDomainPreview[]
+  variables: ToolBundleVariablePreview[]
+  tools: ToolBundleToolPreview[]
+  warnings: string[]
+}
+
+export interface ToolBundleResultTool {
+  sourceSlug: string
+  name: string
+  status: ToolBundleStatus | 'skipped'
+  id: string | null
+  mcpSlug: string | null
+  apiSegment: string | null
+  apiPath: string | null
+  apiUrl: string | null
+  enabled: boolean
+  hasPublishedSpec: boolean
+  hasDraftSpec: boolean
+}
+
+export interface ToolBundleResult {
+  environment: {
+    id: string
+    name: string
+    startUrl: string
+    apiSegment: string
+    created: boolean
+  }
+  variables: { name: string; action: BundleVariableAction }[]
+  tools: ToolBundleResultTool[]
+  warnings: string[]
+}
+
+export interface ToolBundleConfirmResponse {
+  result: ToolBundleResult
+  replayed: boolean
+}
+
 export type { BindingSuggestion }
 
 export interface CreateFromRecordingResponse {
