@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
-import { NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
+import { Link, NavLink, Navigate, Route, Routes, useNavigate } from 'react-router-dom'
 import { apiRequest } from './api'
 import { DesktopIndicator } from './components/DesktopIndicator'
 import { Spinner } from './components/ui'
+import { AccountSettingsPage } from './pages/AccountSettingsPage'
 import { AiSettingsPage } from './pages/AiSettingsPage'
 import { EnvironmentsPage } from './pages/EnvironmentsPage'
 import { EnvironmentDetailPage } from './pages/EnvironmentDetailPage'
@@ -29,6 +30,7 @@ const NAV_ITEMS: { to: string; label: string; end: boolean }[] = [
   { to: '/runs', label: '运行记录', end: false },
   { to: '/keys', label: 'API Key', end: false },
   { to: '/settings/ai', label: 'AI 设置', end: false },
+  { to: '/settings/account', label: '账号设置', end: false },
 ]
 
 export function App(): React.JSX.Element {
@@ -105,9 +107,13 @@ export function App(): React.JSX.Element {
         <div className="sidebar-foot">
           <DesktopIndicator />
           <div className="row-between">
-            <span className="sidebar-user" title={state.user.email}>
+            <Link
+              className="sidebar-user"
+              to="/settings/account"
+              title={`${state.user.email}（点击修改密码）`}
+            >
               {state.user.email}
-            </span>
+            </Link>
             <button className="btn btn-ghost btn-sm" type="button" onClick={() => void logout()}>
               退出
             </button>
@@ -128,6 +134,7 @@ export function App(): React.JSX.Element {
           <Route path="/runs/:id" element={<RunDetailPage />} />
           <Route path="/keys" element={<KeysPage />} />
           <Route path="/settings/ai" element={<AiSettingsPage />} />
+          <Route path="/settings/account" element={<AccountSettingsPage user={state.user} />} />
           <Route path="*" element={<Navigate to="/tools" replace />} />
         </Routes>
       </main>
