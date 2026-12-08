@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { app, safeStorage } from 'electron'
 
@@ -29,16 +29,21 @@ export function readConfig(): AppConfig {
   if (!existsSync(file)) {
     return { serverUrl: null, deviceToken: null, deviceName: null }
   }
-  const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
-  return {
-    serverUrl: typeof raw.serverUrl === 'string' ? raw.serverUrl : null,
-    deviceToken: decryptToken(raw.deviceToken),
-    deviceName: typeof raw.deviceName === 'string' ? raw.deviceName : null,
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    return {
+      serverUrl: typeof raw.serverUrl === 'string' ? raw.serverUrl : null,
+      deviceToken: decryptToken(raw.deviceToken),
+      deviceName: typeof raw.deviceName === 'string' ? raw.deviceName : null,
+    }
+  } catch {
+    return { serverUrl: null, deviceToken: null, deviceName: null }
   }
 }
 
 export function writeConfig(config: AppConfig): void {
   const file = configPath()
+  mkdirSync(path.dirname(file), { recursive: true })
   const token =
     config.deviceToken === null
       ? null

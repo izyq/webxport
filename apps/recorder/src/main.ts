@@ -1,11 +1,16 @@
 import { writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { app, BrowserWindow, Menu, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, Menu, dialog, ipcMain, shell } from 'electron'
 import { BrowserManager } from './browser-manager.js'
 import { normalizeServerUrl, readConfig, writeConfig, type AppConfig } from './config-store.js'
+import { LocalServerManager, isLoopbackUrl } from './local-server.js'
 
 app.commandLine.appendSwitch('ignore-certificate-errors')
+if (process.platform === 'linux' && !app.commandLine.hasSwitch('xdg-portal-required-version')) {
+  // 部分 Linux Portal 会忽略目录模式。要求最大版本，让 Electron 使用本机文件选择器。
+  app.commandLine.appendSwitch('xdg-portal-required-version', '4294967295')
+}
 app.setName('webxport-recorder')
 app.setPath('userData', path.join(app.getPath('appData'), 'webxport-recorder'))
 if (process.platform === 'win32') {
@@ -15,6 +20,8 @@ if (process.platform === 'win32') {
 let config: AppConfig = { serverUrl: null, deviceToken: null, deviceName: null }
 let mainWindow: BrowserWindow | null = null
 let setupWindow: BrowserWindow | null = null
+let quitting = false
+const localServer = new LocalServerManager()
 
 function navigateConsole(pathname: string): void {
   if (mainWindow === null || mainWindow.isDestroyed()) return
@@ -252,13 +259,36 @@ function registerIpc(): void {
     }
   })
 
+  ipcMain.handle('webxport:open-server-setup', () => {
+    openSetupWindow()
+  })
+
+  ipcMain.handle('webxport:initial-credentials', (event) => {
+    if (config.serverUrl === null) return null
+    const senderUrl = event.senderFrame?.url
+    if (typeof senderUrl !== 'string' || !senderUrl.startsWith(new URL(config.serverUrl).origin)) {
+      return null
+    }
+    return localServer.getInitialCredentials()
+  })
+
+  ipcMain.handle('webxport:clear-initial-credentials', () => {
+    localServer.clearInitialCredentials()
+  })
+
   ipcMain.handle('setup:current', () => config.serverUrl)
-  ipcMain.handle('setup:save', (_event, raw: unknown) => {
+  ipcMain.handle('setup:has-bundled-server', () => localServer.hasBundledServer())
+  ipcMain.handle('setup:save', async (_event, raw: unknown) => {
     if (typeof raw !== 'string') {
       return { ok: false, message: '请输入服务器地址' }
     }
     try {
       const serverUrl = normalizeServerUrl(raw)
+      if (isLoopbackUrl(serverUrl)) {
+        await localServer.ensureRunning(serverUrl, { allowFallbackPort: false })
+      } else {
+        await localServer.stop()
+      }
       if (config.serverUrl !== serverUrl) {
         config = { serverUrl, deviceToken: null, deviceName: null }
       } else {
@@ -309,6 +339,33 @@ function buildMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
+async function startConsole(): Promise<void> {
+  if (config.serverUrl !== null && !isLoopbackUrl(config.serverUrl)) {
+    createMainWindow()
+    return
+  }
+  const targetUrl = config.serverUrl ?? 'http://127.0.0.1:8787'
+  const allowFallbackPort = config.serverUrl === null
+  try {
+    const started = await localServer.ensureRunning(targetUrl, { allowFallbackPort })
+    if (started !== null) {
+      if (config.serverUrl !== started.serverUrl) {
+        config = { ...config, serverUrl: started.serverUrl }
+        writeConfig(config)
+      }
+      createMainWindow()
+      return
+    }
+    openSetupWindow()
+  } catch (error) {
+    dialog.showErrorBox(
+      'WebXport 本地服务启动失败',
+      error instanceof Error ? error.message : String(error),
+    )
+    openSetupWindow()
+  }
+}
+
 if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
@@ -316,6 +373,9 @@ if (!app.requestSingleInstanceLock()) {
     if (mainWindow !== null) {
       mainWindow.show()
       mainWindow.focus()
+    } else if (setupWindow !== null) {
+      setupWindow.show()
+      setupWindow.focus()
     }
   })
 
@@ -323,17 +383,22 @@ if (!app.requestSingleInstanceLock()) {
     config = readConfig()
     registerIpc()
     buildMenu()
-    if (config.serverUrl === null) {
-      openSetupWindow()
-    } else {
-      createMainWindow()
-    }
+    void startConsole()
   })
 
   app.on('activate', () => {
-    if (mainWindow === null && config.serverUrl !== null) {
-      createMainWindow()
+    if (mainWindow === null && setupWindow === null) {
+      void startConsole()
     }
+  })
+
+  app.on('before-quit', (event) => {
+    if (quitting || !localServer.hasManagedChild()) return
+    event.preventDefault()
+    quitting = true
+    void localServer.stop().finally(() => {
+      app.quit()
+    })
   })
 
   app.on('window-all-closed', () => {
