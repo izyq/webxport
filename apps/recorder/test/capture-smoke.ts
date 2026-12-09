@@ -9,6 +9,7 @@ import { app, BrowserWindow, ipcMain, WebContentsView } from 'electron'
 import { BrowserManager } from '../src/browser-manager.js'
 import { CaptureSession } from '../src/capture.js'
 import { ExchangeUploader, type ExchangePayload } from '../src/uploader.js'
+import { assertCaptureExtraInfo } from './capture-extra-info.js'
 
 const received: ExchangePayload[] = []
 const userData = mkdtempSync(join(tmpdir(), 'webxport-capture-smoke-'))
@@ -102,7 +103,9 @@ async function assertNavigationError(base: string, allowRetry: () => void): Prom
 }
 
 async function main(): Promise<void> {
+  await assertCaptureExtraInfo()
   let retryReady = false
+  const wireCookies = new Map<string, string | undefined>()
   const server = createServer((request, response) => {
     if (
       request.method === 'POST' &&
@@ -121,8 +124,17 @@ async function main(): Promise<void> {
       return
     }
     if (request.url === '/') {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Set-Cookie': ['probe=1; Path=/; HttpOnly', 'first=1; Path=/redirect; HttpOnly', 'last=1; Path=/api/one; HttpOnly'],
+      })
       response.end(PAGE)
+      return
+    }
+    if (request.url?.startsWith('/cookie-check?') && request.method === 'POST') {
+      wireCookies.set(request.url, request.headers.cookie)
+      request.resume()
+      response.end('ok')
       return
     }
     if (request.url === '/api/one') {
@@ -140,6 +152,7 @@ async function main(): Promise<void> {
       return
     }
     if (request.url === '/redirect') {
+      wireCookies.set(request.url, request.headers.cookie)
       response.writeHead(302, { Location: '/api/one' })
       response.end()
       return
@@ -183,9 +196,23 @@ async function main(): Promise<void> {
     console.log('tick', i, JSON.stringify(window.webContents.getTitle()), 'received', received.length)
     if (window.webContents.getTitle().startsWith('done')) break
   }
-  await sleep(1200)
+  await window.webContents.executeJavaScript(`
+    (async () => {
+      function send(i) {
+        return new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/cookie-check?i=' + i);
+          xhr.onload = resolve;
+          xhr.onerror = reject;
+          xhr.send('probe');
+        });
+      }
+      for (let i = 0; i < 24; i++) await send(i);
+      await Promise.all(Array.from({ length: 24 }, (_, i) => send(24 + i)));
+    })();
+  `)
+  await waitFor(() => received.length >= 52, 4500)
   await capture.stop()
-  await waitFor(() => received.length >= 4, 3000)
 
   try {
     const one = received.find((item) => item.method === 'GET' && item.url.endsWith('/api/one'))
@@ -199,6 +226,18 @@ async function main(): Promise<void> {
     assert.ok(one, '应当捕获 GET /api/one')
     assert.ok(two, '应当捕获 POST /api/two')
     assert.ok(redirect, '应当捕获重定向的首跳请求')
+    assert.equal(new Map(redirect.requestHeaders).get('cookie'), wireCookies.get('/redirect'))
+    assert.match(wireCookies.get('/redirect') ?? '', /first=1/)
+    assert.equal(redirect.status, 200)
+    assert.equal(received.filter((item) => item.url === `${base}/api/one`).length, 1)
+    const cookieChecks = received.filter((item) => item.url.startsWith(`${base}/cookie-check?`))
+    assert.equal(cookieChecks.length, 48)
+    assert.equal(wireCookies.size, 49)
+    for (const exchange of cookieChecks) {
+      const url = new URL(exchange.url)
+      assert.equal(wireCookies.get(url.pathname + url.search), 'probe=1')
+      assert.equal(new Map(exchange.requestHeaders).get('cookie'), 'probe=1', url.search)
+    }
     assert.equal(one.status, 200)
     assert.equal(two.status, 200)
     assert.equal(
@@ -217,7 +256,7 @@ async function main(): Promise<void> {
       JSON.parse(Buffer.from(two.requestBodyBase64, 'base64').toString('utf8')) as unknown,
       { a: 1 },
     )
-    console.log('capture ok', received.map((item) => `${item.type} ${item.method} ${item.url} ${item.status}`))
+    console.log('capture ok', received.length, 'requests, 48 Cookie headers matched')
     await assertNavigationError(base, () => { retryReady = true })
   } catch (error) {
     console.error('captured', received)
