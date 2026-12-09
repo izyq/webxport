@@ -56,7 +56,10 @@ async function exercise({ app, BrowserWindow, dialog, Menu, session, shell, WebC
   let openedDirectory = null
   let toolbarMenu = null
   app.setPath('appData', root)
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] })
+  dialog.showOpenDialog = async (_window, options) => {
+    assert.deepEqual(options.properties, ['openDirectory'])
+    return { canceled: false, filePaths: [selected] }
+  }
   dialog.showMessageBox = async () => ({ response: confirmRemoval ? 1 : 0 })
   shell.openPath = async (opened) => { openedDirectory = opened; return '' }
   Menu.prototype.popup = function () { toolbarMenu = this }
